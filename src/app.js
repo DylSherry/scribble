@@ -17,7 +17,7 @@ const Art = {
   put: async a => { if (!(await db)) { durable = false; mem.set(a.id, a); } else await store('readwrite', s => s.put(a)); },
   del: async id => { mem.delete(id); await store('readwrite', s => s.delete(id)); }
 };
-const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
+const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, vivid: 88, tab: 'wheel', fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem('scribble', JSON.stringify(prefs)); } catch {} };
 
 /* ---------- canvases ---------- */
@@ -149,7 +149,8 @@ let drawing = null, touches = new Map(), g0 = null, tap = null, penAt = -1e9, pa
 
 const start = e => { const [x, y] = page(e); drawing = e.pointerId; if (tool === 'fill') { if (x >= 0 && y >= 0 && x < W && y < H) fillAt(x, y); } else if (tool === 'pick') cur = null; else begin(x, y, press(e), lean(e)); };
 desk.addEventListener('pointerdown', e => {
-  e.preventDefault(); $('menu').hidden = true; try { desk.setPointerCapture(e.pointerId); } catch {}
+  e.preventDefault(); if (!$('picker').hidden) { $('picker').hidden = true; return; } // first tap outside only closes the chooser
+  $('menu').hidden = true; try { desk.setPointerCapture(e.pointerId); } catch {}
   if (e.pointerType === 'touch') {
     if (drawing != null && !touches.has(drawing) || performance.now() - penAt < 350) return; // palm while the Pencil is working
     touches.set(e.pointerId, loc(e)); const n = touches.size;
@@ -201,18 +202,55 @@ const PALS = [['My colours', null],
   ['Meadow', '2f5d2b 5c8a3a 97b84c d4d86a f2c14e e9843f d9486e a63d7a 6f4e9b 5b86c9 8fc7e0 7a5230'], ['Ocean', '03204c 0b3c6f 13639e 1e8fc6 54b9dd 9fdbe8 dff3ee 2a9d8f 8ad1b2 f2d7a0 f4a27a e4572e'],
   ['Sunset', '2d1b4e 5a2a6e 93317a c93f73 ea5d5d f58549 fbb24c fde08a ffd9c2 f49fb0 a9709c 45577f'], ['Autumn', '5b1f16 8c2f1b b9471f d9702a eda23c f2cd6b 9c9a3f 66702f 3e4a2a 7b5138 b98a5e e9d5b3'],
   ['Skin and hair', 'fbe3d2 f3c9ab e3aa82 c98a5f a86b43 7f4c2e 552f1d 2c1a14 1a1414 8b5a2b d9a441 b5482a'], ['Berries', '3b0d2b 6d1540 a01c56 d1386f ee6f94 f8b1c0 fbe1e4 8e4585 5c2a7a 3c2a64 73936b c5d6a3'],
-  ['Jewels', '7d0a2e c2185b e65100 f9a825 1b7f3b 00796b 006d9c 1a3fa0 4527a0 7b1fa2 3a2a3f c0a060'], ['Greys', '000000 212121 3d3d3d 5a5a5a 777777 949494 b0b0b0 cbcbcb e2e2e2 f4f4f4 ffffff 6b625c']];
+  ['Jewels', '7d0a2e c2185b e65100 f9a825 1b7f3b 00796b 006d9c 1a3fa0 4527a0 7b1fa2 3a2a3f c0a060'], ['Greys', '000000 212121 3d3d3d 5a5a5a 777777 949494 b0b0b0 cbcbcb e2e2e2 f4f4f4 ffffff 6b625c'],
+  // Add new palettes at the end: the last one used is remembered by its place in this list.
+  ['Reds', '4a0a0f 6e0f16 8f151d b01c24 cf2a2e e5433f f0635a f58579 f9a79c fcc7bf fee2dd ff1744'], ['Oranges', '5c2205 803009 a8420c cc560f e96d14 f7862b fb9f4c fdb671 fecb97 ffdebb ffeedd ff6d00'],
+  ['Yellows', '5e4703 856507 ab840c cfa213 ecbd1f f8cf3c fcdc62 fde688 feefad fff6cf fffbe8 ffea00'], ['Greens', '0f2e14 1a4a20 27662d 36833c 4a9f4e 66b768 86cb86 a7dca5 c6eac4 e0f5de aeea00 00c853'],
+  ['Teals', '042f2e 07494a 0b6466 128083 1f9c9f 3fb5b6 68c9c9 92dbda b9eae9 dbf6f5 00e5d0 00897b'], ['Blues', '0a1a3f 10295f 183b82 2350a5 3368c6 4d83dd 6e9fea 92b9f2 b6d1f8 d7e6fc 2979ff 00b0ff'],
+  ['Purples', '230b3d 37145c 4d207c 65309c 7e45b8 9760cd ae7fdc c49fe8 d9bff2 ecddf9 aa00ff 651fff'], ['Pinks', '4b0a2c 701244 961c5d ba2a77 d84291 e863a6 f185ba f7a7cd fbc7df fde3ef ff4081 f50057'],
+  ['Browns', '24140c 3b2215 52301e 6a4028 835234 9b6643 b27d58 c69672 d8b08f e7cab0 f3e2d2 a0522d'], ['Candy', 'ff5c8a ff8fb3 ffc2d9 c77dff 9d8df1 7bdff2 b2f7ef 7ae582 f9f871 ffd166 ff9b71 f15bb5'],
+  ['Neon', 'ff0054 ff5400 ffbd00 e6ff00 7dff00 00ff85 00ffd5 00c2ff 0066ff 6a00ff c800ff ff00c8'], ['Galaxy', '0b0c2a 1b1b4b 2e2a72 4b3b9a 7350bd a36bd6 d58be5 f5b5e6 5ec5e8 2a7fc0 f7e7a6 ffffff'],
+  ['Spring flowers', 'f7b2c4 ee7ba0 d94f86 fbe38e f6c445 c9a7eb 9a77d1 a8d5f2 6fb1e0 cfe8a9 8fc46b 5a9a48'], ['Fruit', 'c2182b f04a45 ff7f50 ffa62b ffd23f c5d93a 7fb03a 3f7d2c 6a2c70 a13670 f8a5b0 fbe9c6'],
+  ['Winter', '12263a 24476b 3f6f9a 6b9bc3 9cc1dc c9dfec eef5f9 b8c4cc 7f8f9a 8c2f39 2f5d50 d9b65d'], ['Vintage', '6b4e3d 9c6b50 c78d6b e0b896 f0ddc0 a3a380 7c8b6f 56725f 5e8080 8aa8a6 c26a5a 8f4a4c'],
+  ['Desert', '7a2e1d a8452a cf6b3f e39661 f0c08d f8e2bd c7a77b 9a7b55 6f8f7a 9fb8a0 5a7f9a 8a5a78'], ['Forest', '14231a 22392a 35553d 4e7352 71936b 9bb48b c9d4b0 5a4630 7e6345 a78c66 b5472f e0a54a']];
 const swatch = (c, on) => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; if (on) b.className = 'on'; b.onclick = () => { setCol(c); if (tool !== 'brush' && tool !== 'fill') setTool('brush'); }; return b; };
 const colours = () => {
   const [n, l] = PALS[prefs.pal] || PALS[1], list = l ? l.split(' ').map(c => '#' + c) : prefs.mine; $('palName').textContent = !l && !list.length ? 'My colours: tap + to keep one' : n;
   $('sw').replaceChildren(...list.map(c => swatch(c, c === prefs.col))); $('recent').replaceChildren(...prefs.recent.map(c => swatch(c)));
-  $('chip').style.background = prefs.col; $('chip2').style.background = prefs.col2; $('custom').value = prefs.col; $('custom2').value = prefs.col2;
+  $('chip').style.setProperty('--c', prefs.col); $('chip2').style.setProperty('--c', prefs.col2); $('custom').value = prefs[target]; drawFills(); if (!$('picker').hidden) drawWheel();
 };
 const setCol = c => { prefs.col = c.toLowerCase(); savePrefs(); colours(); };
 const used = c => { if (prefs.recent[0] === c) return; prefs.recent = [c, ...prefs.recent.filter(q => q !== c)].slice(0, 9); savePrefs(); colours(); };
 const flip = d => { prefs.pal = (prefs.pal + d + PALS.length) % PALS.length; savePrefs(); colours(); };
 $('palPrev').onclick = () => flip(-1); $('palNext').onclick = () => flip(1);
-$('custom').oninput = e => setCol(e.target.value); $('custom2').oninput = e => { prefs.col2 = e.target.value; savePrefs(); colours(); };
+
+/* ---------- colour wheel: pale in the middle, dark at the rim, with a slider from muted to bright ---------- */
+let target = 'col'; // which colour the chooser is changing: the main one, or the one a fill fades to
+const HUES = 36, RINGS = [95, 89, 82, 74, 65, 56, 47, 37, 27, 17], HOLE = .2, wheel = $('wheel');
+const hex = (h, s, l) => { const a = s / 100 * Math.min(l, 100 - l) / 100, f = n => { const k = (n + h / 30) % 12; return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0'); }; return '#' + f(0) + f(8) + f(4); };
+const cell = (i, j) => hex(i * 360 / HUES, prefs.vivid, RINGS[j]);
+const drawWheel = () => {
+  const g = wheel.getContext('2d'), R = wheel.width / 2, w = (1 - HOLE) * (R - 6) / RINGS.length, a = Math.PI * 2 / HUES, r0 = HOLE * (R - 6), now = prefs[target]; let hit = null; g.clearRect(0, 0, R * 2, R * 2);
+  const path = (i, j) => { const t = i * a - Math.PI / 2 - a / 2; g.beginPath(); g.arc(R, R, r0 + j * w, t, t + a); g.arc(R, R, r0 + (j + 1) * w, t + a, t, true); g.closePath(); };
+  for (let j = 0; j < RINGS.length; j++) for (let i = 0; i < HUES; i++) { const c = cell(i, j); path(i, j); g.fillStyle = c; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke(); if (c === now) hit = [i, j]; }
+  if (hit) { path(...hit); g.strokeStyle = '#fff'; g.lineWidth = 10; g.stroke(); g.strokeStyle = '#2a1a22'; g.lineWidth = 5; g.stroke(); }
+  g.beginPath(); g.arc(R, R, r0 - 8, 0, 7); g.fillStyle = now; g.fill(); g.strokeStyle = '#0003'; g.lineWidth = 2; g.stroke();
+};
+const choose = c => { if (target === 'col2') { prefs.col2 = c; savePrefs(); colours(); } else { setCol(c); if (tool !== 'brush' && tool !== 'fill') setTool('brush'); } };
+const wheelAt = e => { const r = wheel.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1, d = Math.hypot(x, y); if (d < HOLE) return; const c = cell(Math.round((Math.atan2(y, x) / Math.PI / 2 + .25) * HUES + HUES) % HUES, clamp(Math.floor((d - HOLE) / (1 - HOLE) * RINGS.length), 0, RINGS.length - 1)); if (c !== prefs[target]) choose(c); };
+let turning = null;
+wheel.addEventListener('pointerdown', e => { e.preventDefault(); turning = e.pointerId; try { wheel.setPointerCapture(e.pointerId); } catch {} wheelAt(e); });
+wheel.addEventListener('pointermove', e => { if (turning === e.pointerId) wheelAt(e); });
+for (const t of ['pointerup', 'pointercancel']) wheel.addEventListener(t, () => turning = null);
+wheel.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+const tabs = () => { document.querySelectorAll('[data-tab]').forEach(b => { const on = b.dataset.tab === prefs.tab; b.classList.toggle('on', on); b.ariaPressed = on; }); $('tabWheel').hidden = prefs.tab !== 'wheel'; $('all').hidden = prefs.tab !== 'all'; };
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { prefs.tab = b.dataset.tab; savePrefs(); tabs(); });
+const chooser = t => { if (!$('picker').hidden && target === t) { $('picker').hidden = true; return; } target = t; $('picker').hidden = false; $('menu').hidden = true; $('vivid').value = prefs.vivid; tabs(); colours(); };
+$('chip').onclick = () => chooser('col'); $('chip2').onclick = () => chooser('col2'); $('pickClose').onclick = () => $('picker').hidden = true;
+$('vivid').oninput = e => { prefs.vivid = +e.target.value; savePrefs(); drawWheel(); }; $('custom').oninput = e => choose(e.target.value);
+const dot = c => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; b.onclick = () => choose(c); return b; };
+for (let i = 0; i <= 10; i++) $('greys').append(dot(hex(0, 0, 100 - i * 10)));
+PALS.forEach(([n, l]) => { if (!l) return; const h = document.createElement('h4'), d = document.createElement('div'); h.textContent = n; d.append(...l.split(' ').map(c => dot('#' + c))); $('all').append(h, d); });
 $('swap').onclick = () => { [prefs.col, prefs.col2] = [prefs.col2, prefs.col]; savePrefs(); colours(); };
 $('keep').onclick = () => { if (prefs.mine.includes(prefs.col)) { if (prefs.pal === 0) { prefs.mine = prefs.mine.filter(c => c !== prefs.col); toast('Removed from My colours'); } else toast('Already in My colours'); } else { prefs.mine = [prefs.col, ...prefs.mine].slice(0, 18); toast('Kept in My colours'); } savePrefs(); colours(); };
 
@@ -225,15 +263,22 @@ const panel = () => {
   document.querySelectorAll('[data-fill]').forEach(b => { const on = b.dataset.fill === prefs.fill; b.classList.toggle('on', on); b.ariaPressed = on; });
   $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('mixBox').hidden = tool !== 'blend'; $('otherBox').hidden = ['brush', 'fill', 'blend'].includes(tool);
   document.querySelectorAll('[data-mix]').forEach(b => { const on = b.dataset.mix === prefs.blend; b.classList.toggle('on', on); b.ariaPressed = on; }); $('mixTip').textContent = brushOf(prefs.blend).tip;
-  $('otherBox').textContent = { erase: 'Rubs out colour. The lines always stay.', pick: 'Tap a colour on your drawing to use it again.', move: 'Drag to move the page. Pinch to zoom.' }[tool] || '';
+  [$('otherName').textContent, $('otherTip').textContent] = { erase: ['Eraser', 'Rubs out colour. The lines always stay.'], pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom.'] }[tool] || ['', ''];
   $('second').hidden = prefs.fill === 'flat'; $('fillTip').textContent = { flat: 'Tap a shape to fill it.', linear: 'Tap a shape, or drag across it to set the direction.', radial: 'Tap where the glow starts, or drag to set how far it spreads.' }[prefs.fill];
   const z = sizeOf(); $('size').disabled = !['brush', 'blend', 'erase'].includes(tool); $('op').disabled = !['brush', 'blend', 'erase', 'fill'].includes(tool);
   if (z) { $('size').value = fromSize(z); $('sizeOut').textContent = z; } $('op').value = opOf(); $('opOut').textContent = opOf() + '%';
   $('lock').classList.toggle('on', prefs.lock); $('lock').ariaPressed = prefs.lock; $('shackle').setAttribute('d', prefs.lock ? 'M8 11V8a4 4 0 018 0v3' : 'M8 11V7a4 4 0 017.5-2');
 };
+const option = (box, attr, id, name) => { const n = document.createElement('button'), c = mk(240, 68), t = document.createElement('span'); n.dataset[attr] = id; t.textContent = name; n.append(c, t); $(box).append(n); return [n, c]; };
+const fillPics = [['flat', 'Flat'], ['linear', 'Blend'], ['radial', 'Glow']].map(([id, name]) => [id, option('fillKinds', 'fill', id, name)[1]]);
+function drawFills() { for (const [id, c] of fillPics) { const g = c.getContext('2d'); let s = prefs.col; if (id !== 'flat') { s = id === 'linear' ? g.createLinearGradient(20, 0, 220, 0) : g.createRadialGradient(120, 34, 0, 120, 34, 100); s.addColorStop(0, prefs.col); s.addColorStop(1, prefs.col2); } g.clearRect(0, 0, 240, 68); g.fillStyle = s; g.beginPath(); g.roundRect(8, 8, 224, 52, 16); g.fill(); g.strokeStyle = '#0002'; g.lineWidth = 2; g.stroke(); } }
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 document.querySelectorAll('[data-fill]').forEach(b => b.onclick = () => { prefs.fill = b.dataset.fill; savePrefs(); panel(); });
-for (const b of BLENDERS) { const n = document.createElement('button'); n.className = 'pill'; n.dataset.mix = b.id; n.textContent = b.name; n.onclick = () => { prefs.blend = b.id; savePrefs(); panel(); }; $('mixKinds').append(n); }
+for (const b of BLENDERS) { // the picture on each button is made by the tool itself
+  const [n, c] = option('mixKinds', 'mix', b.id, b.name), g = c.getContext('2d'); g.fillStyle = '#c2255c'; g.fillRect(8, 8, 112, 52); g.fillStyle = '#ffc93c'; g.fillRect(120, 8, 112, 52);
+  const im = g.getImageData(0, 0, 240, 68), soft = b.id === 'mix-soft', q = new Blend({ data: im.data, w: 240, h: 68 }, b, soft ? 60 : 22, 1); for (let i = 0; i <= 40; i++) soft ? q.add(120 + 30 * Math.sin(i), 8 + i * 1.3, 1) : q.add(120 + 62 * Math.sin(i * .5), 14 + i, 1); q.end(); g.putImageData(im, 0, 0);
+  n.onclick = () => { prefs.blend = b.id; savePrefs(); panel(); };
+}
 $('size').oninput = e => { prefs.sizes[key()] = toSize(+e.target.value); $('sizeOut').textContent = sizeOf(); savePrefs(); };
 $('op').oninput = e => { prefs.ops[key()] = +e.target.value; $('opOut').textContent = opOf() + '%'; savePrefs(); };
 let brushesDrawn = false;
@@ -247,7 +292,7 @@ const menu = () => { $('mFinger').lastElementChild.textContent = prefs.finger ==
 $('undo').onclick = doUndo; $('redo').onclick = doRedo; $('fit').onclick = fit;
 $('lock').onclick = () => { prefs.lock = !prefs.lock; savePrefs(); panel(); toast(prefs.lock ? 'Colour stays in the shape you start in' : 'Colour goes anywhere'); };
 $('full').onclick = () => { const f = $('studio').classList.toggle('full'); $('full').classList.toggle('on', f); $('full').ariaLabel = f ? 'Show tools' : 'Hide tools'; };
-$('more').onclick = () => { $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
+$('more').onclick = () => { $('picker').hidden = true; $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
 $('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); settle(); };
 $('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } remember(0, 0, W, H); wipe(X.paint); changed(); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
 
@@ -282,7 +327,7 @@ const open = async (a, prep) => {
 const fresh = (title, draw) => open({ id: uid(), title }, async () => { const c = mk(W, H); Pages.render(c, draw); toLines(c); });
 const image = async b => { const i = new Image(), u = URL.createObjectURL(b); try { i.src = u; await i.decode(); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
 const resume = async id => { const a = await Art.get(id); if (!a) return; await open(a, async () => { X.lines.drawImage(await image(a.line), 0, 0); X.paint.drawImage(await image(a.paint), 0, 0); }).catch(() => { toast('That drawing could not be opened.'); }); };
-$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('home').hidden = false; $('menu').hidden = true; art = null; shelf(); };
+$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('home').hidden = false; $('menu').hidden = $('picker').hidden = true; art = null; shelf(); };
 $('importFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try { const im = await image(f); await open({ id: uid(), title: (f.name.replace(/\.\w+$/, '') || 'My page').slice(0, 40) }, async () => { const c = mk(W, H), g = c.getContext('2d'), turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); toLines(c, true); }); }
