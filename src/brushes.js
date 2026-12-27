@@ -131,5 +131,12 @@ export const Engine = (() => {
     for (let i = 0; i <= 30; i++) { const t = i / 30; s.add(w * .09 + t * w * .82, h * .5 + Math.sin(t * 6.28) * h * .16, .12 + .75 * Math.sin(t * 3.14)); } s.end();
     const g = canvas.getContext('2d'); g.clearRect(0, 0, w, h); g.drawImage(raw, 0, 0); dye(g, b, col, 0, 0, w, h); if (b.grain) cut(g, b.grain, 0, 0, w, h);
   };
-  return { Path, Stroke, cut, dye, preview, mk };
+  // The real brush at a chosen size and strength, for the picture shown while a slider moves.
+  const sample = (canvas, b, size, col, op) => {
+    const w = canvas.width, h = canvas.height, raw = mk(w, h), s = new Stroke(raw.getContext('2d'), b, size, col), g = canvas.getContext('2d'), t = mk(w, h), q = t.getContext('2d');
+    for (let i = 0; i <= 24; i++) { const k = i / 24; s.add(w * (.24 + k * .52), h * (.5 - Math.sin(k * 6.28) * .16), .62); } s.end();
+    q.drawImage(raw, 0, 0); dye(q, b, col, 0, 0, w, h); if (b.grain) cut(q, b.grain, 0, 0, w, h);
+    g.clearRect(0, 0, w, h); g.globalAlpha = op; g.drawImage(t, 0, 0); g.globalAlpha = 1;
+  };
+  return { sample, Path, Stroke, cut, dye, preview, mk };
 })();

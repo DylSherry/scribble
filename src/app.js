@@ -2,6 +2,8 @@ import { PAGE_W, PAGE_H, Pages } from './pages.js';
 import { BRUSHES, ERASER, Engine } from './brushes.js';
 import { Art, MyPages, Folders, uid } from './store.js';
 import { initLibrary } from './library.js';
+import { regions } from './regions.js';
+import { calm, glide, fly } from './ui.js';
 import { BLENDERS, Blend } from './blend.js';
 import { VERSION, findUpdate, installUpdate, shareApp, appUrl, inIosBrowser, startPwa } from './pwa';
 
@@ -26,31 +28,23 @@ const toLines = (src, photo) => {
     const q = mk(W / 40, H / 40), s = mk(W, H); const qx = q.getContext('2d'); qx.imageSmoothingQuality = 'high'; qx.drawImage(src, 0, 0, q.width, q.height); s.getContext('2d').drawImage(q, 0, 0, W, H); bg = s.getContext('2d').getImageData(0, 0, W, H).data;
   }
   for (let i = 0; i < d.length; i += 4) { let l = d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11; if (bg) { const b = Math.max(60, bg[i] * .3 + bg[i + 1] * .59 + bg[i + 2] * .11); l = clamp((l / b - .52) / .36, 0, 1) * 255; } d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = 255 - l; }
-  X.lines.putImageData(im, 0, 0);
+  X.lines.putImageData(im, 0, 0); return im;
 };
 
-/* ---------- regions: label every enclosed area once, then look up is instant ---------- */
-let lab = null, boxes = null;
-const findRegions = () => {
-  const d = X.lines.getImageData(0, 0, W, H).data, N = W * H, L = new Int32Array(N), par = [0]; let n = 0;
-  const root = a => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; };
-  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
-    if (d[i * 4 + 3] > 105) continue;
-    const a = x ? L[i - 1] : 0, b = y ? L[i - W] : 0;
-    if (a && b) { L[i] = a; if (a !== b) { const p = root(a), q = root(b); if (p !== q) par[Math.max(p, q)] = Math.min(p, q); } } else if (a || b) L[i] = a || b; else { par.push(++n); L[i] = n; }
-  }
-  const size = new Int32Array(n + 1); for (let i = 0; i < N; i++) if (L[i]) size[L[i] = root(L[i])]++;
-  // Specks too small to colour join their neighbours.
-  const q = new Int32Array(N); let head = 0, tail = 0; for (let i = 0; i < N; i++) if (L[i] && size[L[i]] < 26) L[i] = 0;
-  for (let i = 0; i < N; i++) if (L[i]) { const x = i % W; if ((x && !L[i - 1]) || (x < W - 1 && !L[i + 1]) || (i >= W && !L[i - W]) || (i < N - W && !L[i + W])) q[tail++] = i; }
-  // Grow each area under the ink until they meet, so no white halo is left beside a line.
-  while (head < tail) { const i = q[head++], v = L[i], x = i % W; if (x && !L[i - 1]) { L[i - 1] = v; q[tail++] = i - 1; } if (x < W - 1 && !L[i + 1]) { L[i + 1] = v; q[tail++] = i + 1; } if (i >= W && !L[i - W]) { L[i - W] = v; q[tail++] = i - W; } if (i < N - W && !L[i + W]) { L[i + W] = v; q[tail++] = i + W; } }
-  boxes = new Map(); for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W;) { const v = L[i]; let e = x; while (e < W && L[i] === v) { e++; i++; } let b = boxes.get(v); if (!b) boxes.set(v, b = [x, y, e, y + 1]); else { if (x < b[0]) b[0] = x; if (e > b[2]) b[2] = e; b[3] = y + 1; } x = e; }
-  lab = L; maskId = -1;
-};
+/* ---------- areas: worked out by a helper off the main thread, and remembered for the last few pages ---------- */
+let lab = null, boxes = null, helper = null, asked = 0; const waits = new Map(), known = new Map();
+const ask = im => new Promise(ok => {
+  const id = ++asked, here = () => ok(regions(im.data, W, H));
+  try {
+    if (!helper) { helper = new Worker(new URL('./regions.worker.js', import.meta.url), { type: 'module' }); helper.onmessage = e => { waits.get(e.data.id)?.ok(e.data); waits.delete(e.data.id); }; helper.onerror = () => { helper = null; for (const w of waits.values()) w.here(); waits.clear(); }; }
+    waits.set(id, { ok, here }); helper.postMessage({ id, data: im.data.buffer.slice(0), w: W, h: H });
+  } catch { waits.delete(id); here(); }
+});
+const recall = (name, r) => { if (!name) return; known.delete(name); known.set(name, r); while (known.size > 3) known.delete(known.keys().next().value); };
+const findRegions = async (im, name) => { const r = known.get(name) || await ask(im || X.lines.getImageData(0, 0, W, H)); recall(name, r); lab = r.lab; boxes = r.boxes; maskId = -1; return r; };
 let maskId = -1;
 const useMask = (x, y) => {
-  const id = lab[clamp(y | 0, 0, H - 1) * W + clamp(x | 0, 0, W - 1)], b = boxes.get(id); if (id === maskId) return b;
+  const id = lab[clamp(y | 0, 0, H - 1) * W + clamp(x | 0, 0, W - 1)], b = boxes.at(id); if (id === maskId) return b;
   const [x0, y0, x1, y1] = b, w = x1 - x0, h = y1 - y0, im = X.mask.createImageData(w, h), o = new Uint32Array(im.data.buffer);
   for (let j = 0, k = 0; j < h; j++) { let i = (j + y0) * W + x0; for (let e = 0; e < w; e++, i++, k++) if (lab[i] === id) o[k] = 0xff000000; }
   wipe(X.mask); X.mask.putImageData(im, x0, y0); maskId = id; return b;
@@ -112,7 +106,7 @@ const compose = () => {
 const stamp = (b, op, mode) => { const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; remember(x, y, w, h); const c = X.paint; c.save(); c.globalAlpha = op; c.globalCompositeOperation = mode; c.drawImage(live, x, y, w, h, x, y, w, h); c.restore(); changed(); };
 const finish = ok => {
   if (!cur) return; const k = cur;
-  if (k.kind === 'stroke') { if (ok) { k.s.end(); compose(); if (k.all) { let b = k.all; if (k.lock) { const m = boxes.get(maskId); b = [Math.max(b[0], m[0]), Math.max(b[1], m[1]), Math.min(b[2], m[2]), Math.min(b[3], m[3])]; } stamp(b, k.op, k.erase ? 'destination-out' : k.b.blend || 'source-over'); if (!k.erase) used(prefs.col); } } wipe(X.raw); }
+  if (k.kind === 'stroke') { if (ok) { k.s.end(); compose(); if (k.all) { let b = k.all; if (k.lock) { const m = boxes.at(maskId); b = [Math.max(b[0], m[0]), Math.max(b[1], m[1]), Math.min(b[2], m[2]), Math.min(b[3], m[3])]; } stamp(b, k.op, k.erase ? 'destination-out' : k.b.blend || 'source-over'); if (!k.erase) used(prefs.col); } } wipe(X.raw); }
   if (k.kind === 'fill' && ok) { stamp(k.box, opOf() / 100, 'source-over'); if (prefs.fill !== 'flat') used(prefs.col2); used(prefs.col); }
   if (k.kind === 'blend') endBlend(ok);
   wipe(X.live); cur = null;
@@ -133,7 +127,18 @@ const v = { x: 0, y: 0, s: .3, r: 0 }, // where the page's corner sits, its zoom
    desk = $('desk');
 let mine = false; // true once she has zoomed or moved the page: from then on only the Fit button may reset it
 const place = () => { $('sheet').style.transform = `translate(${v.x}px,${v.y}px) rotate(${v.r}rad) scale(${v.s})`; };
-const fit = () => { const w = desk.clientWidth, h = desk.clientHeight; if (!w) return; mine = false; v.r = 0; v.s = Math.min((w - 24) / W, (h - 24) / H); v.x = (w - W * v.s) / 2; v.y = (h - H * v.s) / 2; place(); };
+const fitted = () => { const w = desk.clientWidth, h = desk.clientHeight, s = Math.min((w - 32) / W, (h - 32) / H); return { x: (w - W * s) / 2, y: (h - H * s) / 2, s, r: 0 }; };
+const fit = () => { if (!desk.clientWidth) return; land(); mine = false; Object.assign(v, fitted()); place(); };
+// Glide to a new view by its middle, so it travels in a straight line however far it is zoomed or turned. A touch finishes it at once.
+let gliding = null;
+const land = () => { if (!gliding) return; cancelAnimationFrame(gliding.f); Object.assign(v, gliding.to); gliding = null; place(); };
+const middle = q => { const c = Math.cos(q.r), s = Math.sin(q.r), x = W / 2 * q.s, y = H / 2 * q.s; return [q.x + x * c - y * s, q.y + x * s + y * c]; };
+const glideTo = to => {
+  if (calm()) { Object.assign(v, to); return place(); } land(); const a = { ...v }, A = middle(a), B = middle(to), turn = wrap(to.r - a.r), t0 = performance.now(); gliding = { to };
+  const tick = now => { const t = clamp((now - t0) / 280, 0, 1), k = 1 - Math.pow(1 - t, 3); if (t >= 1) return land(); const s = a.s * Math.pow(to.s / a.s, k), r = a.r + turn * k, m = middle({ x: 0, y: 0, s, r }); Object.assign(v, { s, r, x: A[0] + (B[0] - A[0]) * k - m[0], y: A[1] + (B[1] - A[1]) * k - m[1] }); place(); gliding.f = requestAnimationFrame(tick); };
+  gliding.f = requestAnimationFrame(tick);
+};
+const fitSoftly = () => { mine = false; glideTo(fitted()); };
 const zoomAt = (cx, cy, k) => { mine = true; const s = clamp(v.s * k, .08, 6); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; place(); };
 const loc = e => { const r = desk.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 const page = e => { const [x, y] = loc(e), dx = x - v.x, dy = y - v.y, c = Math.cos(v.r), s = Math.sin(v.r); return [(dx * c + dy * s) / v.s, (dy * c - dx * s) / v.s]; };
@@ -151,7 +156,8 @@ let drawing = null, touches = new Map(), g0 = null, tap = null, penAt = -1e9, pa
 
 const start = e => { const [x, y] = page(e); drawing = e.pointerId; if (tool === 'fill') { if (x >= 0 && y >= 0 && x < W && y < H) fillAt(x, y); } else if (tool === 'pick') cur = null; else begin(x, y, press(e), lean(e)); };
 desk.addEventListener('pointerdown', e => {
-  e.preventDefault(); if (!$('picker').hidden) { closePicker(); return; } // first tap outside only closes the chooser
+  e.preventDefault(); if (!lab) return; // the page is still opening
+  land(); if (!$('picker').hidden) { closePicker(); return; } // first tap outside only closes the chooser
   $('menu').hidden = true; try { desk.setPointerCapture(e.pointerId); } catch {}
   if (e.pointerType === 'touch') {
     if (drawing != null && !touches.has(drawing) || performance.now() - penAt < 350) return; // palm while the Pencil is working
@@ -185,7 +191,7 @@ const up = (e, ok) => {
 desk.addEventListener('pointerup', e => up(e, true)); desk.addEventListener('pointercancel', e => up(e, false));
 for (const t of ['touchstart', 'touchmove', 'contextmenu', 'gesturestart']) desk.addEventListener(t, e => e.preventDefault(), { passive: false });
 document.addEventListener('gesturestart', e => e.preventDefault());
-desk.addEventListener('wheel', e => { e.preventDefault(); if (e.ctrlKey || !e.shiftKey) zoomAt(...loc(e), Math.exp(-e.deltaY * .0016)); }, { passive: false });
+desk.addEventListener('wheel', e => { e.preventDefault(); if (!lab) return; land(); if (e.ctrlKey || !e.shiftKey) zoomAt(...loc(e), Math.exp(-e.deltaY * .0016)); }, { passive: false });
 addEventListener('keydown', e => { if ($('studio').hidden) return; if (e.key === ' ' && e.target === document.body) { space = true; e.preventDefault(); } if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); } });
 addEventListener('keyup', e => { if (e.key === ' ') space = false; });
 // When the space around the page changes, a page she has placed stays exactly where it is on screen. Turning the iPad keeps the same spot in the middle.
@@ -193,7 +199,7 @@ let was = null;
 const settle = () => {
   if ($('studio').hidden) { was = null; return; }
   const r = desk.getBoundingClientRect(), now = { x: r.left, y: r.top, w: r.width, h: r.height, win: innerWidth + 'x' + innerHeight };
-  if (!mine || !was) fit(); else { if (was.win === now.win) { v.x += was.x - now.x; v.y += was.y - now.y; } else { v.x += (now.w - was.w) / 2; v.y += (now.h - was.h) / 2; } place(); }
+  if (!was || (!mine && was.win !== now.win)) fit(); else if (!mine) { land(); v.x += was.x - now.x; v.y += was.y - now.y; place(); fitSoftly(); } else { land(); if (was.win === now.win) { v.x += was.x - now.x; v.y += was.y - now.y; } else { v.x += (now.w - was.w) / 2; v.y += (now.h - was.h) / 2; } place(); }
   was = now;
 };
 new ResizeObserver(settle).observe(desk);
@@ -252,12 +258,12 @@ const palettes = () => $('all').replaceChildren(...PALS.map(([n], i) => { // eac
   const b = document.createElement('button'), h = document.createElement('b'), d = document.createElement('span'), l = coloursOf(i); h.textContent = n; d.append(...l.map(c => { const q = document.createElement('i'); q.style.background = c; return q; }), ...gaps(RECENT - l.length));
   b.append(h, d); b.classList.toggle('on', i === prefs.pal); b.ariaPressed = i === prefs.pal; b.onclick = () => { prefs.pal = i; savePrefs(); closePicker(); }; return b; }));
 let tab = 'wheel';
-const tabs = t => { tab = t; document.querySelectorAll('[data-tab]').forEach(b => { const on = b.dataset.tab === t; b.classList.toggle('on', on); b.ariaPressed = on; }); $('tabWheel').hidden = t !== 'wheel'; $('all').hidden = t !== 'all'; if (t === 'all') { palettes(); $('all').scrollTop = 0; } };
+const tabs = t => { tab = t; document.querySelectorAll('[data-tab]').forEach(b => { const on = b.dataset.tab === t; b.classList.toggle('on', on); b.ariaPressed = on; }); glide($('pickTabs')); $('tabWheel').hidden = t !== 'wheel'; $('all').hidden = t !== 'all'; if (t === 'all') { palettes(); $('all').scrollTop = 0; } };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => tabs(b.dataset.tab));
 const closePicker = () => { if ($('picker').hidden) return; $('picker').hidden = true; target = 'col'; colours(); };
-const chooser = (to, t) => { if (!$('picker').hidden && target === to && tab === t) return closePicker(); target = to; $('picker').hidden = false; $('menu').hidden = true; $('vivid').value = prefs.vivid; document.querySelector('[data-tab=all]').hidden = to === 'col2'; tabs(t); colours(); };
+const chooser = (to, t) => { if (!$('picker').hidden && target === to && tab === t) return closePicker(); target = to; $('picker').hidden = false; $('menu').hidden = true; $('vivid').value = prefs.vivid; document.querySelector('[data-tab=all]').hidden = to === 'col2'; tabs(t); colours(); fill($('vivid')); };
 $('chip').onclick = () => chooser('col', 'wheel'); $('palName').onclick = () => chooser('col', 'all'); $('chip2').onclick = () => chooser('col2', 'wheel'); $('pickClose').onclick = closePicker;
-$('vivid').oninput = e => { prefs.vivid = +e.target.value; savePrefs(); drawWheel(); }; $('custom').oninput = e => choose(e.target.value);
+$('vivid').oninput = e => { fill(e.target); prefs.vivid = +e.target.value; savePrefs(); drawWheel(); }; $('custom').oninput = e => choose(e.target.value);
 const dot = c => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; b.onclick = () => choose(c); return b; };
 for (let i = 0; i <= 10; i++) $('greys').append(dot(hex(0, 0, 100 - i * 10)));
 $('swap').onclick = () => { [prefs.col, prefs.col2] = [prefs.col2, prefs.col]; savePrefs(); colours(); };
@@ -267,15 +273,15 @@ const setTool = t => { finish(false); tool = t; panel(); };
 const toSize = s => Math.round(2 + Math.pow(s / 100, 2) * 298), fromSize = z => Math.sqrt((z - 2) / 298) * 100;
 const panel = () => {
   document.querySelectorAll('[data-tool]').forEach(b => { const on = b.dataset.tool === tool; b.classList.toggle('on', on); b.ariaPressed = on; });
-  document.querySelectorAll('[data-brush]').forEach(b => { const on = b.dataset.brush === prefs.brush; b.classList.toggle('on', on); b.ariaPressed = on; });
+  glide($('tools')); document.querySelectorAll('[data-brush]').forEach(b => { const on = b.dataset.brush === prefs.brush; b.classList.toggle('on', on); b.ariaPressed = on; });
   document.querySelectorAll('[data-fill]').forEach(b => { const on = b.dataset.fill === prefs.fill; b.classList.toggle('on', on); b.ariaPressed = on; });
   $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('mixBox').hidden = tool !== 'blend'; $('otherBox').hidden = ['brush', 'fill', 'blend'].includes(tool);
   document.querySelectorAll('[data-mix]').forEach(b => { const on = b.dataset.mix === prefs.blend; b.classList.toggle('on', on); b.ariaPressed = on; }); $('mixTip').textContent = brushOf(prefs.blend).tip;
-  [$('otherName').textContent, $('otherTip').textContent] = { erase: ['Eraser', 'Rubs out colour. The lines always stay.'], pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom, twist to turn.'] }[tool] || ['', ''];
+  $('otherIcon').setAttribute('d', $('tools').querySelector('.on path').getAttribute('d')); [$('otherName').textContent, $('otherTip').textContent] = { erase: ['Eraser', 'Rubs out colour. The lines always stay.'], pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom, twist to turn.'] }[tool] || ['', ''];
   $('second').hidden = prefs.fill === 'flat'; $('fillTip').textContent = { flat: 'Tap a shape to fill it.', linear: 'Tap a shape, or drag across it to set the direction.', radial: 'Tap where the glow starts, or drag to set how far it spreads.' }[prefs.fill];
   const z = sizeOf(); $('size').disabled = !['brush', 'blend', 'erase'].includes(tool); $('op').disabled = !['brush', 'blend', 'erase', 'fill'].includes(tool);
-  if (z) { $('size').value = fromSize(z); $('sizeOut').textContent = z; } $('op').value = opOf(); $('opOut').textContent = opOf() + '%';
-  $('lock').classList.toggle('on', prefs.lock); $('lock').ariaPressed = prefs.lock; $('shackle').setAttribute('d', prefs.lock ? 'M8 11V8a4 4 0 018 0v3' : 'M8 11V7a4 4 0 017.5-2');
+  if (z) { $('size').value = fromSize(z); $('sizeOut').textContent = z; } $('op').value = opOf(); $('opOut').textContent = opOf() + '%'; fill($('size')); fill($('op'));
+  $('lock').classList.toggle('on', prefs.lock); $('lock').ariaPressed = prefs.lock;
 };
 const option = (box, attr, id, name) => { const n = document.createElement('button'), c = mk(240, 68), t = document.createElement('span'); n.dataset[attr] = id; t.textContent = name; n.append(c, t); $(box).append(n); return [n, c]; };
 const fillPics = [['flat', 'Flat'], ['linear', 'Blend'], ['radial', 'Glow']].map(([id, name]) => [id, option('fillKinds', 'fill', id, name)[1]]);
@@ -287,8 +293,21 @@ for (const b of BLENDERS) { // the picture on each button is made by the tool it
   const im = g.getImageData(0, 0, 240, 68), soft = b.id === 'mix-soft', q = new Blend({ data: im.data, w: 240, h: 68 }, b, soft ? 60 : 22, 1); for (let i = 0; i <= 40; i++) soft ? q.add(120 + 30 * Math.sin(i), 8 + i * 1.3, 1) : q.add(120 + 62 * Math.sin(i * .5), 14 + i, 1); q.end(); g.putImageData(im, 0, 0);
   n.onclick = () => { prefs.blend = b.id; savePrefs(); panel(); };
 }
-$('size').oninput = e => { prefs.sizes[key()] = toSize(+e.target.value); $('sizeOut').textContent = sizeOf(); savePrefs(); };
-$('op').oninput = e => { prefs.ops[key()] = +e.target.value; $('opOut').textContent = opOf() + '%'; savePrefs(); };
+const fill = r => r.style.setProperty('--p', (r.value - r.min) / (r.max - r.min) * 100 + '%');
+// While a slider moves, show the brush exactly as big and as strong as it will be on her page.
+let sampleT, sampleF = 0;
+const sample = () => {
+  clearTimeout(sampleT); $('sample').hidden = false; sampleT = setTimeout(() => $('sample').hidden = true, 900); if (sampleF) return;
+  sampleF = requestAnimationFrame(() => { sampleF = 0;
+    const c = $('sample').firstChild, g = c.getContext('2d'), b = brushOf(key()), z = sizeOf(), px = z * v.s * 2, op = opOf() / 100; $('sample').lastChild.textContent = tool === 'fill' ? `Strength ${opOf()}%` : `Size ${z}, strength ${opOf()}%`;
+    if (tool === 'brush') return Engine.sample(c, b, px, prefs.col, op);
+    g.clearRect(0, 0, 400, 300); if (tool === 'fill') { g.globalAlpha = op; g.fillStyle = prefs.col; g.fillRect(0, 0, 400, 300); g.globalAlpha = 1; return; }
+    g.beginPath(); g.arc(200, 150, Math.max(3, px / 2), 0, 7); g.fillStyle = `rgba(184,31,86,${.06 + op * .22})`; g.fill(); g.lineWidth = 4; g.strokeStyle = '#b81f56'; g.stroke();
+  });
+};
+$('size').oninput = e => { prefs.sizes[key()] = toSize(+e.target.value); $('sizeOut').textContent = sizeOf(); fill(e.target); sample(); savePrefs(); };
+$('op').oninput = e => { prefs.ops[key()] = +e.target.value; $('opOut').textContent = opOf() + '%'; fill(e.target); sample(); savePrefs(); };
+for (const id of ['size', 'op']) $(id).onchange = () => { clearTimeout(sampleT); sampleT = setTimeout(() => $('sample').hidden = true, 350); };
 let brushesDrawn = false;
 const drawBrushes = () => { if (brushesDrawn) return; brushesDrawn = true;
   for (const [g, list] of BRUSHES) { const d = document.createElement('div'), h = document.createElement('h3'), l = document.createElement('div'); h.textContent = g; l.className = 'bl';
@@ -297,9 +316,13 @@ const drawBrushes = () => { if (brushesDrawn) return; brushesDrawn = true;
 
 /* ---------- top bar ---------- */
 const menu = () => { $('mFinger').lastElementChild.textContent = prefs.finger === false ? 'Off' : 'On'; $('mHand').lastElementChild.textContent = prefs.left ? 'left' : 'right'; $('studio').classList.toggle('left', prefs.left); };
-$('undo').onclick = doUndo; $('redo').onclick = doRedo; $('fit').onclick = fit;
+$('undo').onclick = doUndo; $('redo').onclick = doRedo; $('fit').onclick = fitSoftly;
 $('lock').onclick = () => { prefs.lock = !prefs.lock; savePrefs(); panel(); toast(prefs.lock ? 'Colour stays in the shape you start in' : 'Colour goes anywhere'); };
-$('full').onclick = () => { const f = $('studio').classList.toggle('full'); $('full').classList.toggle('on', f); $('full').ariaLabel = f ? 'Show tools' : 'Hide tools'; };
+const fullScreen = f => { closePicker(); $('menu').hidden = true; $('studio').classList.toggle('full', f); $('unfull').hidden = !f; };
+$('full').onclick = () => fullScreen(true); $('unfull').onclick = () => fullScreen(false);
+// Tapping anywhere else closes the menu, and choosing a tool closes the colour chooser.
+$('studio').addEventListener('pointerdown', e => { const t = e.target; if (!t.closest('#menu,#more')) $('menu').hidden = true; if (t.closest('#tools,.bl,#bar')) closePicker(); }, true);
+document.addEventListener('touchstart', () => {}, { passive: true }); // Safari only shows pressed buttons when something listens
 $('more').onclick = () => { closePicker(); $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
 $('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); settle(); };
 $('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } remember(0, 0, W, H); wipe(X.paint); changed(); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
@@ -315,29 +338,41 @@ const give = async (b, name) => {
 $('share').onclick = async () => give(await blob(flat(W, H)), art.title.replace(/[^\w ]+/g, '').trim() + '.png');
 
 /* ---------- saving ---------- */
-let dirty = false, saveT, saving = Promise.resolve();
+let dirty = false, busy = false, saveT, saving = Promise.resolve();
 const changed = () => { dirty = true; clearTimeout(saveT); saveT = setTimeout(autosave, 1800); };
 const autosave = () => { if (cur) return changed(); return save(); };
-const save = () => saving = saving.then(async () => {
-  if (!dirty || !art) return; dirty = false; const a = art;
-  try { const th = flat(420, 560); a.updated = Date.now(); a.paint = await blob(paint); a.thumb = th.toDataURL('image/jpeg', .85); a.line ||= await blob(lines); await Art.put(a); navigator.storage?.persist?.().catch(() => {}); }
+const save = () => { const a = art; return saving = saving.then(async () => {
+  if (!dirty || !a) return; dirty = false; busy = true;
+  // Every picture is taken before the first wait, because the canvases may be needed for another page by then.
+  try { const th = flat(420, 560), pb = blob(paint), lb = a.line || blob(lines); a.updated = Date.now(); a.thumb = th.toDataURL('image/jpeg', .85); a.paint = await pb; a.line = await lb; await Art.put(a); navigator.storage?.persist?.().catch(() => {}); }
   catch { dirty = true; toast('Saving failed. The device may be out of space.', 5000); }
-});
+  busy = false;
+}); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); }); addEventListener('pagehide', save);
 
 /* ---------- opening a drawing ---------- */
-const open = async (a, prep) => {
-  toast('Opening ' + a.title, 9000); await new Promise(r => setTimeout(r, 40)); setup(); art = a; undo = []; redo = []; dirty = false; lab = null;
-  [X.paint, X.live, X.lines, X.raw].forEach(wipe); await prep(); findRegions();
-  shelves.show(null); $('studio').hidden = false; $('title').textContent = a.title; drawBrushes(); colours(); panel(); menu(); buttons(); fit(); $('toast').hidden = true;
+// The screen appears at once with the picture flying in, and the real page is made ready behind it.
+let opening = false;
+const open = async (a, prep, name, from) => {
+  if (opening) return; opening = true; desk.ariaBusy = 'true'; const box = from?.getBoundingClientRect(), src = from?.src; let ghost = null;
+  try {
+    await saving; clearTimeout(saveT); lab = null; art = null; undo = []; redo = []; dirty = false; setup(); [X.paint, X.live, X.lines, X.raw].forEach(wipe);
+    fullScreen(false); $('studio').hidden = false; $('title').textContent = a.title; tool = tool === 'move' || tool === 'pick' ? 'brush' : tool; colours(); panel(); menu(); buttons(); fit(); $('toast').hidden = true;
+    if (src && box.width) { const d = desk.getBoundingClientRect(); ghost = fly(src, box, { x: d.left + v.x, y: d.top + v.y, w: W * v.s, h: H * v.s }); }
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); // let the movement start before the heavy part
+    const im = await prep(); if (!ghost) lines.animate([{ opacity: 0 }, { opacity: 1 }], 200);
+    drawBrushes(); panel(); const r = findRegions(im, name); await ghost?.done; await new Promise(q => requestAnimationFrame(q)); ghost?.remove(); ghost = null; shelves.show(null);
+    recall(a.id, await r); art = a;
+  } catch { ghost?.remove(); $('studio').hidden = true; shelves.back(); toast('That could not be opened.'); }
+  opening = false; desk.ariaBusy = 'false';
 };
-const fresh = (title, draw) => open({ id: uid(), title }, async () => { const c = mk(W, H); Pages.render(c, draw); toLines(c); });
+const fresh = (title, draw, from) => open({ id: uid(), title }, async () => { const c = mk(W, H); Pages.render(c, draw); return toLines(c); }, from && 'built-in ' + title, from);
 const image = async b => { const i = new Image(), u = URL.createObjectURL(b); try { i.src = u; await i.decode(); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
-const resume = async id => { const a = await Art.get(id); if (!a) return; await open(a, async () => { X.lines.drawImage(await image(a.line), 0, 0); X.paint.drawImage(await image(a.paint), 0, 0); }).catch(() => { toast('That drawing could not be opened.'); }); };
-$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); art = null; shelves.back(); };
-const startPage = async id => { const p = await MyPages.get(id); if (p) await open({ id: uid(), title: p.title }, async () => { X.lines.drawImage(await image(p.line), 0, 0); }).catch(() => toast('That page could not be opened.')); };
+const resume = async (id, from) => { await saving; const a = await Art.get(id); if (a) await open(a, async () => { const [l, p] = await Promise.all([image(a.line), image(a.paint)]); X.lines.drawImage(l, 0, 0); X.paint.drawImage(p, 0, 0); }, a.id, from); };
+$('back').onclick = () => { if (opening) return; finish(false); land(); const s = save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); art = null; shelves.back(); s.then(() => { if ($('studio').hidden) shelves.refresh(); }); };
+const startPage = async (id, from) => { const p = await MyPages.get(id); if (p) await open({ id: uid(), title: p.title }, async () => { X.lines.drawImage(await image(p.line), 0, 0); }, p.id, from); };
 const importFile = async f => {
-  const im = await image(f); setup(); wipe(X.lines); wipe(X.paint);
+  const im = await image(f); await saving; setup(); wipe(X.lines); wipe(X.paint);
   const c = mk(W, H), g = c.getContext('2d'), turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); toLines(c, true);
   return { title: (f.name.replace(/\.\w+$/, '') || 'My page').slice(0, 40), line: await blob(lines), thumb: flat(420, 560).toDataURL('image/jpeg', .85) };
 };
@@ -369,10 +404,10 @@ $('restoreFile').onchange = async e => {
   const cols = 'ffc93c f76707 e03131 ff8fab ffffff 9b5de5 4c6ef5 22b8cf 12b886 82c91e ffd43b fd7e14 7a3b1d f783ac 74c0fc 5f3dc4 2b8a3e ffe8a1 e8590c 1864ab'.split(' ');
   $('pencils').innerHTML = cols.map((c, i) => { const y = 12 + [26, 4, 44, 16, 58, 30, 0, 50, 22, 38][i % 10]; return `<g transform="translate(${i * 60},${y})"><path d="M30 0L55 74V200H5V74z" fill="#f1d3ae"/><path d="M30 0L38 24Q30 29 22 24z" fill="#${c}"/><path d="M5 74Q13 60 21.6 74T38.4 74T55 74V200H5z" fill="#${c}"/><path d="M21.6 74V200H38.4V74Q30 60 21.6 74z" fill="#fff" opacity=".22"/><path d="M38.4 74V200H55V74Q46 60 38.4 74z" fill="#2a1a22" opacity=".14"/></g>`; }).join('');
 }
-shelves.start();
+shelves.start().then(() => setTimeout(drawBrushes, 900)); // brush pictures are ready before she opens a page
 
 /* ---------- the app itself: updates and sharing ---------- */
-startPwa(() => $('studio').hidden); // never swap versions while a drawing is open
+startPwa(() => $('studio').hidden && !busy && !dirty); // never swap versions while a drawing is open
 $('version').textContent = VERSION; $('install').hidden = !inIosBrowser();
 let found = false;
 $('update').onclick = async () => {
