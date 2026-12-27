@@ -41,13 +41,14 @@ export const ERASER = { id: 'erase', name: 'Eraser', tip: 'hard', size: 60, ps: 
 
 export const Engine = (() => {
   const mk = (w, h = w) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
-  const T = 128, tips = {}, grains = {};
-  const tip = kind => tips[kind] || (tips[kind] = (() => {
-    const c = mk(T), g = c.getContext('2d'), m = T / 2; g.fillStyle = '#000';
+  const tips = {}, grains = {};
+  // Tips are drawn fresh at close to the size they are used, on a 128-unit grid. Shrinking one big picture made thin lines jagged.
+  const tip = (kind, px) => tips[kind + px] || (tips[kind + px] = (() => {
+    const T = 128, c = mk(px), g = c.getContext('2d'), m = T / 2; g.scale(px / T, px / T); g.fillStyle = '#000';
     const dot = (x, y, r, a = 1) => { g.globalAlpha = a; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); };
     const rad = s => { const q = g.createRadialGradient(m, m, 0, m, m, m); s.forEach(([o, a]) => q.addColorStop(o, `rgba(0,0,0,${a})`)); g.fillStyle = q; g.fillRect(0, 0, T, T); };
     const scatter = (n, r0, r1, a) => { for (let i = 0; i < n; i++) { const t = Math.random() * 7, q = Math.sqrt(Math.random()) * (m - r1); dot(m + Math.cos(t) * q, m + Math.sin(t) * q, r0 + Math.random() * (r1 - r0), a); } };
-    if (kind === 'hard') rad([[0, 1], [.9, 1], [1, 0]]);
+    if (kind === 'hard') rad([[0, 1], [1 - 3 / px, 1], [1, 0]]); // the edge is always about 1.5 pixels, so it stays crisp at any size
     if (kind === 'soft') rad([[0, 1], [.55, .85], [1, 0]]);
     if (kind === 'mist') rad([[0, 1], [.3, .62], [.6, .2], [1, 0]]);
     if (kind === 'brush') { rad([[0, 1], [.8, .9], [1, 0]]); g.globalCompositeOperation = 'destination-out'; for (let i = 0; i < 26; i++) { g.globalAlpha = .35 * Math.random(); g.fillRect(0, Math.random() * T, T, 2 + Math.random() * 3); } }
@@ -66,8 +67,8 @@ export const Engine = (() => {
     for (let y = 0; y < N; y++) { const v = y / N * cells, j = v | 0, b = s(v - j), j1 = (j + 1) % cells; for (let x = 0; x < N; x++) { const u = x / N * cells, i = u | 0, a = s(u - i), i1 = (i + 1) % cells;
       o[y * N + x] = (g[j * cells + i] * (1 - a) + g[j * cells + i1] * a) * (1 - b) + (g[j1 * cells + i] * (1 - a) + g[j1 * cells + i1] * a) * b; } } return o; };
   const grain = kind => grains[kind] || (grains[kind] = (() => {
-    const N = 512, c = mk(N), x = c.getContext('2d'), im = x.createImageData(N, N);
-    const [mix, lo, hi, min] = { paper: [[[256, .7], [128, .3]], .2, .62, .3], fine: [[[256, .8], [150, .2]], .1, .55, .5], wax: [[[230, .5], [110, .5]], .3, .58, .12], weave: [[[200, .5], [70, .3]], .2, .56, .2], cloud: [[[8, .5], [22, .3], [150, .2]], .2, .75, .5] }[kind];
+    const N = 768, c = mk(N), x = c.getContext('2d'), im = x.createImageData(N, N);
+    const [mix, lo, hi, min] = { paper: [[[384, .7], [192, .3]], .08, .8, .4], fine: [[[384, .8], [225, .2]], .05, .65, .74], wax: [[[345, .5], [165, .5]], .22, .68, .16], weave: [[[300, .5], [105, .3]], .14, .62, .24], cloud: [[[8, .5], [22, .3], [225, .2]], .2, .75, .5] }[kind];
     const ls = mix.map(([n, w]) => [noise(N, n), w]);
     for (let i = 0; i < N * N; i++) { let v = 0; for (const [a, w] of ls) v += a[i] * w; if (kind === 'weave') v += .1 + .1 * Math.sin((i % N) * Math.PI / 4) * Math.sin((i / N | 0) * Math.PI / 4);
       let t = Math.min(1, Math.max(0, (v - lo) / (hi - lo))); t = t * t * (3 - 2 * t); im.data[i * 4 + 3] = 255 * (min + (1 - min) * t); }
@@ -76,11 +77,12 @@ export const Engine = (() => {
 
   const hsl = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16) / 255), M = Math.max(r, g, b), m = Math.min(r, g, b), l = (M + m) / 2, d = M - m; let h = 0; if (d) h = M === r ? (g - b) / d % 6 : M === g ? (b - r) / d + 2 : (r - g) / d + 4; return [h * 60, d ? d / (1 - Math.abs(2 * l - 1)) * 100 : 0, l * 100]; };
   // Single-colour strokes are built in black and coloured afterwards: faint dabs of a real colour drift in hue.
-  const tinted = (b, col) => {
+  const tinted = (b, col, size) => {
+    const T = Math.min(b.tint === 'hue' ? 128 : b.tip === 'hard' ? 512 : 256, Math.max(16, 2 ** Math.ceil(Math.log2(size * (b.scat ? b.bit * 1.5 : 1)))));
     const [h, s, l] = hsl(col); let cols = ['#000'];
     if (b.tint === 'light') cols = [-16, -6, 0, 9, 20, 32].map((d, i) => `hsl(${h + (i - 2) * 5} ${s}% ${Math.min(97, Math.max(4, l + d))}%)`);
     if (b.tint === 'hue') cols = Array.from({ length: 120 }, (_, i) => `hsl(${h + i * 3} ${Math.max(70, s)}% ${Math.min(68, Math.max(48, l))}%)`);
-    return cols.map(q => { const c = mk(T), g = c.getContext('2d'); g.fillStyle = q; g.fillRect(0, 0, T, T); g.globalCompositeOperation = 'destination-in'; g.drawImage(tip(b.tip), 0, 0); return c; });
+    return cols.map(q => { const c = mk(T), g = c.getContext('2d'); g.fillStyle = q; g.fillRect(0, 0, T, T); g.globalCompositeOperation = 'destination-in'; g.drawImage(tip(b.tip, T), 0, 0); return c; });
   };
 
   // Follows the Pencil and asks for a dab at even gaps. Brushes and blenders both build on it.
@@ -105,14 +107,14 @@ export const Engine = (() => {
   }
 
   class Stroke extends Path {
-    constructor(ctx, b, size, col, turn = 0) { super(); Object.assign(this, { ctx, b, size, turn, tips: tinted(b, col) }); }
+    constructor(ctx, b, size, col, turn = 0, unit = 1) { super(); Object.assign(this, { ctx, b, size, turn, unit, tips: tinted(b, col, size) }); } // unit: canvas pixels per page unit
     dab(x, y, p, t, dir) {
       const b = this.b, c = this.ctx, pr = Math.min(1, Math.pow(p * 1.45, .85));
       let s = this.size * (1 - b.ps + b.ps * pr), a = b.flow * (1 - b.pa + b.pa * pr);
       if (b.tilt) { s *= 1 + t * b.tilt; a *= 1 - t * .45; }
       const next = Math.max(.7, s * b.sp);
       if (b.scat) { const q = Math.sqrt(Math.random()) * s * b.scat, w = Math.random() * 7; x += Math.cos(w) * q; y += Math.sin(w) * q; s *= b.bit * (.5 + Math.random()); }
-      const n = this.tips.length, im = this.tips[n === 1 ? 0 : b.tint === 'hue' ? (this.dist / 6 | 0) % n : Math.random() * n | 0];
+      const n = this.tips.length, im = this.tips[n === 1 ? 0 : b.tint === 'hue' ? (this.dist / 6 / this.unit | 0) % n : Math.random() * n | 0];
       c.globalAlpha = Math.min(1, a);
       const r = b.nib != null ? b.nib - this.turn : // a pen nib keeps its angle to the hand, not the page
         b.rot === 'any' ? Math.random() * 6.28 : b.rot === 'dir' ? dir : 0;
@@ -122,7 +124,7 @@ export const Engine = (() => {
     }
   }
   const patterns = new Map();
-  const cut = (ctx, kind, x, y, w, h) => { const key = kind; let p = patterns.get(key); if (!p) patterns.set(key, p = ctx.createPattern(grain(kind), 'repeat')); ctx.globalCompositeOperation = 'destination-in'; ctx.fillStyle = p; ctx.fillRect(x, y, w, h); ctx.globalCompositeOperation = 'source-over'; };
+  const cut = (ctx, kind, x, y, w, h, k = 1) => { const key = kind; let p = patterns.get(key); if (!p) patterns.set(key, p = ctx.createPattern(grain(kind), 'repeat')); p.setTransform(new DOMMatrix().scale(k)); ctx.globalCompositeOperation = 'destination-in'; ctx.fillStyle = p; ctx.fillRect(x, y, w, h); ctx.globalCompositeOperation = 'source-over'; };
 
   const dye = (ctx, b, col, x, y, w, h) => { if (b.tint) return; ctx.globalCompositeOperation = 'source-in'; ctx.fillStyle = col; ctx.fillRect(x, y, w, h); ctx.globalCompositeOperation = 'source-over'; };
 
@@ -132,11 +134,11 @@ export const Engine = (() => {
     const g = canvas.getContext('2d'); g.clearRect(0, 0, w, h); g.drawImage(raw, 0, 0); dye(g, b, col, 0, 0, w, h); if (b.grain) cut(g, b.grain, 0, 0, w, h);
   };
   // The real brush at a chosen size and strength, for the picture shown while a slider moves.
-  const sample = (canvas, b, size, col, op) => {
+  const sample = (canvas, b, size, col, op, k) => {
     const w = canvas.width, h = canvas.height, raw = mk(w, h), s = new Stroke(raw.getContext('2d'), b, size, col), g = canvas.getContext('2d'), t = mk(w, h), q = t.getContext('2d');
     for (let i = 0; i <= 24; i++) { const k = i / 24; s.add(w * (.24 + k * .52), h * (.5 - Math.sin(k * 6.28) * .16), .62); } s.end();
-    q.drawImage(raw, 0, 0); dye(q, b, col, 0, 0, w, h); if (b.grain) cut(q, b.grain, 0, 0, w, h);
+    q.drawImage(raw, 0, 0); dye(q, b, col, 0, 0, w, h); if (b.grain) cut(q, b.grain, 0, 0, w, h, k);
     g.clearRect(0, 0, w, h); g.globalAlpha = op; g.drawImage(t, 0, 0); g.globalAlpha = 1;
   };
-  return { sample, Path, Stroke, cut, dye, preview, mk };
+  return { grain, sample, Path, Stroke, cut, dye, preview, mk };
 })();

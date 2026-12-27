@@ -15,20 +15,37 @@ let toastT; const toast = (m, ms = 2600) => { $('toast').textContent = m; $('toa
 const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, recent: [], sizes: {}, ops: {}, lock: true, shelf: 'all', vivid: 88, fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem('scribble', JSON.stringify(prefs)); } catch {} };
 
-/* ---------- canvases ---------- */
+/* ---------- canvases ----------
+   The page is measured in units (W x H). The canvases hold Q pixels for each unit, so zooming in stays sharp.
+   iPad Safari refuses a canvas over 16.7 million pixels and limits them all together, so Q steps down on a device that cannot cope. */
 const paint = $('paint'), live = $('live'), lines = $('lines'), raw = mk(1), mask = mk(1);
+const LEVELS = [1.9, 1.5, 1]; let Q = 1, PW = W, PH = H;
 const X = {}; let ready = false;
-const setup = () => { if (ready) return; for (const c of [paint, live, lines, raw, mask]) { c.width = W; c.height = H; } Object.assign(X, { paint: paint.getContext('2d'), live: live.getContext('2d'), lines: lines.getContext('2d'), raw: raw.getContext('2d'), mask: mask.getContext('2d') }); ready = true; };
-const wipe = c => { c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; c.clearRect(0, 0, W, H); c.restore(); };
+const setup = () => {
+  if (ready) return;
+  for (prefs.level = clamp(prefs.level || 0, 0, LEVELS.length - 1); ; prefs.level++) {
+    Q = LEVELS[prefs.level]; PW = Math.round(W * Q); PH = Math.round(H * Q);
+    for (const c of [paint, live, lines, raw]) { c.width = PW; c.height = PH; } mask.width = W; mask.height = H;
+    Object.assign(X, { paint: paint.getContext('2d'), live: live.getContext('2d'), lines: lines.getContext('2d'), raw: raw.getContext('2d'), mask: mask.getContext('2d') });
+    // Safari gives back an empty canvas rather than an error when it runs out, so draw a dot on each and look for it.
+    const works = Object.entries(X).every(([k, c]) => { try { const x = c.canvas.width - 1, y = c.canvas.height - 1; c.fillRect(x, y, 1, 1); const ok = c.getImageData(x, y, 1, 1).data[3] === 255; c.clearRect(x, y, 1, 1); return ok; } catch { return false; } });
+    if (works || prefs.level === LEVELS.length - 1) break;
+  }
+  savePrefs(); ready = true;
+};
+const wipe = c => { c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; c.clearRect(0, 0, c.canvas.width, c.canvas.height); c.restore(); };
+// A nearly invisible dot in the corner of the line art. If it is gone, the device has thrown the canvases away.
+const plant = () => { X.lines.fillStyle = 'rgba(0,0,0,.03)'; X.lines.fillRect(0, 0, 1, 1); }, alive = () => X.lines.getImageData(0, 0, 1, 1).data[3] > 0;
 
 /* ---------- line art: turn any picture into transparent black lines ---------- */
 const toLines = (src, photo) => {
-  const g = src.getContext('2d'), im = g.getImageData(0, 0, W, H), d = im.data; let bg = null;
-  if (photo) { // compare each pixel with the paper around it, so shadows in a photo drop out
-    const q = mk(W / 40, H / 40), s = mk(W, H); const qx = q.getContext('2d'); qx.imageSmoothingQuality = 'high'; qx.drawImage(src, 0, 0, q.width, q.height); s.getContext('2d').drawImage(q, 0, 0, W, H); bg = s.getContext('2d').getImageData(0, 0, W, H).data;
+  const im = src.getContext('2d').getImageData(0, 0, PW, PH), d = im.data;
+  if (!photo) { const u = new Uint32Array(d.buffer); for (let i = 0; i < u.length; i++) u[i] = (255 - (u[i] & 255)) << 24; }
+  else { // compare each pixel with the paper around it, so shadows in a photo drop out
+    const q = mk(W / 40, H / 40), qx = q.getContext('2d'); qx.imageSmoothingQuality = 'high'; qx.drawImage(src, 0, 0, q.width, q.height); X.live.drawImage(q, 0, 0, PW, PH); const bg = X.live.getImageData(0, 0, PW, PH).data; wipe(X.live);
+    for (let i = 0; i < d.length; i += 4) { const b = Math.max(60, bg[i] * .3 + bg[i + 1] * .59 + bg[i + 2] * .11), l = clamp(((d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11) / b - .52) / .36, 0, 1) * 255; d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = 255 - l; }
   }
-  for (let i = 0; i < d.length; i += 4) { let l = d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11; if (bg) { const b = Math.max(60, bg[i] * .3 + bg[i + 1] * .59 + bg[i + 2] * .11); l = clamp((l / b - .52) / .36, 0, 1) * 255; } d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = 255 - l; }
-  X.lines.putImageData(im, 0, 0); return im;
+  X.lines.putImageData(im, 0, 0);
 };
 
 /* ---------- areas: worked out by a helper off the main thread, and remembered for the last few pages ---------- */
@@ -41,20 +58,28 @@ const ask = im => new Promise(ok => {
   } catch { waits.delete(id); here(); }
 });
 const recall = (name, r) => { if (!name) return; known.delete(name); known.set(name, r); while (known.size > 3) known.delete(known.keys().next().value); };
-const findRegions = async (im, name) => { const r = known.get(name) || await ask(im || X.lines.getImageData(0, 0, W, H)); recall(name, r); lab = r.lab; boxes = r.boxes; maskId = -1; return r; };
-let maskId = -1;
-const useMask = (x, y) => {
+let early = null; // for pages drawn in code, the areas are started from a small copy while the sharp one is still being drawn
+const findRegions = async name => { let r = known.get(name); if (!r && early) r = await early; early = null; if (!r) { const m = X.mask; wipe(m); m.imageSmoothingQuality = 'high'; m.drawImage(lines, 0, 0, W, H); const im = m.getImageData(0, 0, W, H); wipe(m); r = await ask(im); } recall(name, r); lab = r.lab; boxes = r.boxes; maskId = -1; return r; };
+let maskId = -1, maskTiles = new Set();
+const useMask = (x, y) => { // x and y in page units
   const id = lab[clamp(y | 0, 0, H - 1) * W + clamp(x | 0, 0, W - 1)], b = boxes.at(id); if (id === maskId) return b;
-  const [x0, y0, x1, y1] = b, w = x1 - x0, h = y1 - y0, im = X.mask.createImageData(w, h), o = new Uint32Array(im.data.buffer);
-  for (let j = 0, k = 0; j < h; j++) { let i = (j + y0) * W + x0; for (let e = 0; e < w; e++, i++, k++) if (lab[i] === id) o[k] = 0xff000000; }
+  const [x0, y0, x1, y1] = b, w = x1 - x0, h = y1 - y0, im = X.mask.createImageData(w, h), o = new Uint32Array(im.data.buffer); maskTiles = new Set();
+  for (let j = 0, k = 0; j < h; j++) { let i = (j + y0) * W + x0; for (let e = 0; e < w; e++, i++, k++) if (lab[i] === id) { o[k] = 0xff000000; if (!(e & 31) || !(j & 31) || lab[i - 1] !== id || lab[i + 1] !== id || lab[i - W] !== id || lab[i + W] !== id) addTiles(maskTiles, (e + x0 - 1) * Q, (j + y0 - 1) * Q, 3 * Q, 3 * Q); } }
   wipe(X.mask); X.mask.putImageData(im, x0, y0); maskId = id; return b;
 };
+// Lay the area over a canvas so only what is inside it stays. Its edge runs under the ink, so the smoothing never shows.
+const keepInside = c => { c.globalCompositeOperation = 'destination-in'; c.drawImage(mask, 0, 0, PW, PH); };
+const pixels = b => [b[0] * Q - 2, b[1] * Q - 2, b[2] * Q + 2, b[3] * Q + 2];
 
-/* ---------- undo: only the changed rectangle is kept ---------- */
-let undo = [], redo = [];
-const snap = (x, y, w, h) => ({ x, y, im: X.paint.getImageData(x, y, w, h) });
-const remember = (x, y, w, h, before) => { undo.push(before || snap(x, y, w, h)); redo = []; let b = 0; for (let i = undo.length - 1; i >= 0; i--) if ((b += undo[i].im.data.length) > 230e6 || undo.length - i > 80) { undo.splice(0, i + 1); break; } buttons(); };
-const step = (from, to) => { if (cur || !from.length) return; const p = from.pop(); to.push(snap(p.x, p.y, p.im.width, p.im.height)); X.paint.putImageData(p.im, p.x, p.y); buttons(); changed(); };
+/* ---------- undo: the page is split into tiles, and only the ones a stroke touched are kept ---------- */
+const TILE = 512; let undo = [], redo = [];
+function addTiles(set, x, y, w, h) { const x1 = Math.min(PW, x + w), y1 = Math.min(PH, y + h); for (let j = Math.max(0, y / TILE | 0); j * TILE < y1; j++) for (let i = Math.max(0, x / TILE | 0); i * TILE < x1; i++) set.add(j * 100 + i); }
+const grab = k => { // a tile of one flat colour, blank paper above all, is kept as a single number
+  const x = k % 100 * TILE, y = (k / 100 | 0) * TILE, w = Math.min(TILE, PW - x), h = Math.min(TILE, PH - y), im = X.paint.getImageData(x, y, w, h), u = new Uint32Array(im.data.buffer), c = u[0]; for (let i = 1; i < u.length; i++) if (u[i] !== c) return { k, x, y, im }; return { k, x, y, w, h, c };
+};
+const put = t => { let im = t.im; if (!im) { im = new ImageData(t.w, t.h); if (t.c) new Uint32Array(im.data.buffer).fill(t.c); } X.paint.putImageData(im, t.x, t.y); };
+const remember = tiles => { undo.push(tiles); redo = []; let b = 0; for (let i = undo.length - 1; i >= 0; i--) if ((b += undo[i].reduce((n, t) => n + (t.im ? t.im.data.length : 40), 0)) > 230e6 || undo.length - i > 80) { undo.splice(0, i + 1); break; } buttons(); };
+const step = (from, to) => { if (cur || !from.length) return; const p = from.pop(); to.push(p.map(t => grab(t.k))); p.forEach(put); buttons(); changed(p.map(t => t.k)); };
 const doUndo = () => step(undo, redo), doRedo = () => step(redo, undo);
 const buttons = () => { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; };
 
@@ -63,64 +88,61 @@ let tool = 'brush', cur = null, art = null, frame = 0;
 const brushOf = id => id === 'erase' ? ERASER : BLENDERS.find(b => b.id === id) || BRUSHES.flatMap(g => g[1]).find(b => b.id === id) || BRUSHES[0][1][0];
 const key = () => tool === 'erase' ? 'erase' : tool === 'fill' ? 'fill' : tool === 'blend' ? prefs.blend : prefs.brush;
 const sizeOf = () => prefs.sizes[key()] ?? brushOf(key()).size, opOf = () => prefs.ops[key()] ?? (key() === 'fill' ? 100 : brushOf(key()).op);
-const rect = b => { const x = Math.max(0, Math.floor(b[0])), y = Math.max(0, Math.floor(b[1])); return [x, y, Math.min(W, Math.ceil(b[2])) - x, Math.min(H, Math.ceil(b[3])) - y]; };
+const rect = b => { const x = Math.max(0, Math.floor(b[0])), y = Math.max(0, Math.floor(b[1])); return [x, y, Math.min(PW, Math.ceil(b[2])) - x, Math.min(PH, Math.ceil(b[3])) - y]; };
 const showLive = (op, blend) => { live.style.opacity = op; live.style.mixBlendMode = blend || 'normal'; };
 
-// Blending edits a copy of the page in memory. Pixels are fetched a tile at a time, and the untouched tiles are kept for undo.
-const TILE = 256; let work = null;
+// Everything below here works in canvas pixels. Blending edits a copy of the page in memory: tiles are fetched as needed, and the originals are kept for undo.
+let work = null;
 const beginBlend = (x, y, p) => {
-  work ||= new ImageData(W, H); const old = new Map();
-  const load = (x0, y0, x1, y1) => { for (let j = y0 / TILE | 0; j * TILE < y1; j++) for (let i = x0 / TILE | 0; i * TILE < x1; i++) { const k = j * 100 + i; if (old.has(k)) continue; const tx = i * TILE, ty = j * TILE, t = X.paint.getImageData(tx, ty, Math.min(TILE, W - tx), Math.min(TILE, H - ty)); old.set(k, { x: tx, y: ty, im: t }); for (let r = 0; r < t.height; r++) work.data.set(t.data.subarray(r * t.width * 4, (r + 1) * t.width * 4), ((ty + r) * W + tx) * 4); } };
+  if (work?.width !== PW) work = new ImageData(PW, PH); const old = new Map();
+  const load = (x0, y0, x1, y1) => { const s = new Set(); addTiles(s, x0, y0, x1 - x0, y1 - y0); for (const k of s) { if (old.has(k)) continue; const tx = k % 100 * TILE, ty = (k / 100 | 0) * TILE, t = X.paint.getImageData(tx, ty, Math.min(TILE, PW - tx), Math.min(TILE, PH - ty)); old.set(k, { k, x: tx, y: ty, im: t }); for (let r = 0; r < t.height; r++) work.data.set(t.data.subarray(r * t.width * 4, (r + 1) * t.width * 4), ((ty + r) * PW + tx) * 4); } };
   if (prefs.lock) useMask(x, y);
-  cur = { kind: 'blend', all: null, old, s: new Blend({ data: work.data, w: W, h: H, ids: prefs.lock ? lab : null, id: maskId, load }, brushOf(key()), sizeOf(), opOf() / 100) };
-  cur.s.add(x, y, p); queue();
+  cur = { kind: 'blend', tiles: new Set(), old, s: new Blend({ data: work.data, w: PW, h: PH, ids: prefs.lock ? lab : null, id: maskId, q: Q, idw: W, load }, brushOf(key()), sizeOf() * Q, opOf() / 100) };
+  cur.s.add(x * Q, y * Q, p); queue();
 };
-const widen = (x, y, w, h) => { const a = cur.all; cur.all = a ? [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x + w), Math.max(a[3], y + h)] : [x, y, x + w, y + h]; };
-const showBlend = () => { const b = cur.s.take(); if (!b) return; const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; widen(x, y, w, h);
+const showBlend = () => { const b = cur.s.take(); if (!b) return; const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; addTiles(cur.tiles, x, y, w, h);
   cur.s.load(x, y, x + w, y + h); // one frame's rectangle can cover corners no dab touched
   X.paint.putImageData(work, 0, 0, x, y, w, h); };
 const endBlend = ok => {
-  if (ok) cur.s.end(); showBlend(); if (!cur.all) return;
-  if (!ok) { for (const t of cur.old.values()) X.paint.putImageData(t.im, t.x, t.y); return; }
-  const [x, y, w, h] = rect(cur.all), was = snap(x, y, w, h);
-  for (const t of cur.old.values()) { const x0 = Math.max(x, t.x), x1 = Math.min(x + w, t.x + t.im.width); if (x1 <= x0) continue; for (let r = Math.max(y, t.y); r < Math.min(y + h, t.y + t.im.height); r++) { const o = ((r - t.y) * t.im.width + x0 - t.x) * 4; was.im.data.set(t.im.data.subarray(o, o + (x1 - x0) * 4), ((r - y) * w + x0 - x) * 4); } }
-  remember(x, y, w, h, was); changed();
+  if (ok) cur.s.end(); showBlend(); const old = [...cur.tiles].map(k => cur.old.get(k)); if (!old.length) return;
+  if (!ok) return old.forEach(put); remember(old); changed(cur.tiles);
 };
 
 const begin = (x, y, p, t) => {
   if (tool === 'blend') return beginBlend(x, y, p);
   const b = brushOf(key()), erase = tool === 'erase'; if (prefs.lock) useMask(x, y);
-  const col = erase ? '#ffffff' : prefs.col; cur = { kind: 'stroke', b, col, erase, lock: prefs.lock, op: opOf() / 100, all: null, s: new Engine.Stroke(X.raw, b, sizeOf(), col, v.r) };
-  showLive(cur.op, b.blend); cur.s.add(x, y, p, t); queue();
+  const col = erase ? '#ffffff' : prefs.col; cur = { kind: 'stroke', b, col, erase, lock: prefs.lock, op: opOf() / 100, all: null, tiles: new Set(), s: new Engine.Stroke(X.raw, b, sizeOf() * Q, col, v.r, Q) };
+  if (cur.lock) cur.edge = pixels(boxes.at(maskId)); showLive(cur.op, b.blend); cur.s.add(x * Q, y * Q, p, t); queue();
 };
 const queue = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; compose(); }); };
+const GRAIN = .7; // how coarse the paper texture is, in page units
 const compose = () => {
-  if (cur?.kind === 'blend') return showBlend(); if (!cur || cur.kind !== 'stroke') return; const b = cur.s.take(); if (!b) return;
-  const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; widen(x, y, w, h);
+  if (cur?.kind === 'blend') return showBlend(); if (!cur || cur.kind !== 'stroke') return; let b = cur.s.take(); if (!b) return; const m = cur.edge; if (m) b = [Math.max(b[0], m[0]), Math.max(b[1], m[1]), Math.min(b[2], m[2]), Math.min(b[3], m[3])];
+  const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; const a = cur.all; cur.all = a ? [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x + w), Math.max(a[3], y + h)] : [x, y, x + w, y + h]; addTiles(cur.tiles, x, y, w, h);
   const c = X.live; c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.clearRect(x, y, w, h); c.drawImage(raw, x, y, w, h, x, y, w, h);
   Engine.dye(c, cur.b, cur.col, x, y, w, h);
-  if (cur.b.grain) Engine.cut(c, cur.b.grain, x, y, w, h);
-  if (cur.lock) { c.globalCompositeOperation = 'destination-in'; c.drawImage(mask, x, y, w, h, x, y, w, h); }
+  if (cur.b.grain) Engine.cut(c, cur.b.grain, x, y, w, h, Q * GRAIN);
+  if (cur.lock) keepInside(c);
   c.restore();
 };
-const stamp = (b, op, mode) => { const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; remember(x, y, w, h); const c = X.paint; c.save(); c.globalAlpha = op; c.globalCompositeOperation = mode; c.drawImage(live, x, y, w, h, x, y, w, h); c.restore(); changed(); };
+const stamp = (b, tiles, op, mode) => { const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0 || !tiles.length) return; remember(tiles.map(grab)); const c = X.paint; c.save(); c.globalAlpha = op; c.globalCompositeOperation = mode; c.drawImage(live, x, y, w, h, x, y, w, h); c.restore(); changed(tiles); };
 const finish = ok => {
   if (!cur) return; const k = cur;
-  if (k.kind === 'stroke') { if (ok) { k.s.end(); compose(); if (k.all) { let b = k.all; if (k.lock) { const m = boxes.at(maskId); b = [Math.max(b[0], m[0]), Math.max(b[1], m[1]), Math.min(b[2], m[2]), Math.min(b[3], m[3])]; } stamp(b, k.op, k.erase ? 'destination-out' : k.b.blend || 'source-over'); if (!k.erase) used(prefs.col); } } wipe(X.raw); }
-  if (k.kind === 'fill' && ok) { stamp(k.box, opOf() / 100, 'source-over'); if (prefs.fill !== 'flat') used(prefs.col2); used(prefs.col); }
+  if (k.kind === 'stroke') { if (ok) { k.s.end(); compose(); if (k.all) { stamp(k.all, [...k.tiles].filter(t => !k.lock || maskTiles.has(t)), k.op, k.erase ? 'destination-out' : k.b.blend || 'source-over'); if (!k.erase) used(prefs.col); } } wipe(X.raw); }
+  if (k.kind === 'fill' && ok) { stamp(k.box, [...maskTiles], opOf() / 100, 'source-over'); if (prefs.fill !== 'flat') used(prefs.col2); used(prefs.col); }
   if (k.kind === 'blend') endBlend(ok);
   wipe(X.live); cur = null;
 };
-const fillAt = (x, y) => { cur = { kind: 'fill', box: useMask(x, y), x0: x, y0: y, x, y }; showLive(opOf() / 100); drawFill(); };
+const fillAt = (x, y) => { cur = { kind: 'fill', box: pixels(useMask(x, y)), x0: x * Q, y0: y * Q, x: x * Q, y: y * Q }; showLive(opOf() / 100); drawFill(); };
 const drawFill = () => {
-  const { box: [a, b, e, f], x0, y0, x, y } = cur, c = X.live, moved = Math.hypot(x - x0, y - y0) > 24; let s = prefs.col;
+  const { box: [a, b, e, f], x0, y0, x, y } = cur, c = X.live, moved = Math.hypot(x - x0, y - y0) > 24 * Q; let s = prefs.col;
   if (prefs.fill !== 'flat') { let g;
     if (prefs.fill === 'linear') g = moved ? c.createLinearGradient(x0, y0, x, y) : c.createLinearGradient(0, b, 0, f);
     else g = c.createRadialGradient(x0, y0, 0, x0, y0, moved ? Math.hypot(x - x0, y - y0) : Math.max(Math.hypot(x0 - a, y0 - b), Math.hypot(e - x0, f - y0), Math.hypot(x0 - a, f - y0), Math.hypot(e - x0, y0 - b)) * .85);
     g.addColorStop(0, prefs.col); g.addColorStop(1, prefs.col2); s = g; }
-  c.save(); c.beginPath(); c.rect(a, b, e - a, f - b); c.clip(); c.clearRect(a, b, e - a, f - b); c.fillStyle = s; c.fillRect(a, b, e - a, f - b); c.globalCompositeOperation = 'destination-in'; c.drawImage(mask, 0, 0); c.restore();
+  const [i, j, w, h] = rect(cur.box); c.save(); c.beginPath(); c.rect(i, j, w, h); c.clip(); c.clearRect(i, j, w, h); c.fillStyle = s; c.fillRect(i, j, w, h); keepInside(c); c.restore();
 };
-const pickAt = (x, y) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const [r, g, b, a] = X.paint.getImageData(x | 0, y | 0, 1, 1).data; if (a < 20) return toast('No colour there yet'); const m = v => Math.round(v * a / 255 + 255 - a).toString(16).padStart(2, '0'); setCol('#' + m(r) + m(g) + m(b)); setTool('brush'); };
+const pickAt = (x, y) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const [r, g, b, a] = X.paint.getImageData(x * Q | 0, y * Q | 0, 1, 1).data; if (a < 20) return toast('No colour there yet'); const m = v => Math.round(v * a / 255 + 255 - a).toString(16).padStart(2, '0'); setCol('#' + m(r) + m(g) + m(b)); setTool('brush'); };
 
 /* ---------- view and pointers ---------- */
 const v = { x: 0, y: 0, s: .3, r: 0 }, // where the page's corner sits, its zoom, and its turn in radians
@@ -175,8 +197,8 @@ desk.addEventListener('pointermove', e => {
   if (pan && pan[0] === e.pointerId) { const [x, y] = loc(e); mine = true; v.x += x - pan[1]; v.y += y - pan[2]; pan[1] = x; pan[2] = y; return place(); }
   if (touches.has(e.pointerId)) { const q = loc(e), o = touches.get(e.pointerId); if (tap && Math.hypot(q[0] - o[0], q[1] - o[1]) > 6) tap.moved = true; touches.set(e.pointerId, q); if (drawing !== e.pointerId) return gesture(); }
   if (drawing !== e.pointerId || !cur) return;
-  if (cur.kind === 'fill') { [cur.x, cur.y] = page(e); if (prefs.fill !== 'flat') drawFill(); return; }
-  const ev = e.getCoalescedEvents?.() || []; for (const q of ev.length ? ev : [e]) { const [x, y] = page(q), l = cur.s.pts.at(-1); if (Math.hypot(x - l[0], y - l[1]) > .6) cur.s.add(x, y, press(q), lean(q)); } queue();
+  if (cur.kind === 'fill') { [cur.x, cur.y] = page(e).map(n => n * Q); if (prefs.fill !== 'flat') drawFill(); return; }
+  const ev = e.getCoalescedEvents?.() || []; for (const q of ev.length ? ev : [e]) { const [x, y] = page(q).map(n => n * Q), l = cur.s.pts.at(-1); if (Math.hypot(x - l[0], y - l[1]) * v.s / Q > .25) cur.s.add(x, y, press(q), lean(q)); } queue();
 });
 const gesture = () => {
   const p = [...touches.values()]; if (p.length < 2 && tool !== 'move') return; const a = p[0], b = p[1] || a, m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1]), p.length, Math.atan2(b[1] - a[1], b[0] - a[0])];
@@ -300,7 +322,7 @@ const sample = () => {
   clearTimeout(sampleT); $('sample').hidden = false; sampleT = setTimeout(() => $('sample').hidden = true, 900); if (sampleF) return;
   sampleF = requestAnimationFrame(() => { sampleF = 0;
     const c = $('sample').firstChild, g = c.getContext('2d'), b = brushOf(key()), z = sizeOf(), px = z * v.s * 2, op = opOf() / 100; $('sample').lastChild.textContent = tool === 'fill' ? `Strength ${opOf()}%` : `Size ${z}, strength ${opOf()}%`;
-    if (tool === 'brush') return Engine.sample(c, b, px, prefs.col, op);
+    if (tool === 'brush') return Engine.sample(c, b, px, prefs.col, op, GRAIN * v.s * 2);
     g.clearRect(0, 0, 400, 300); if (tool === 'fill') { g.globalAlpha = op; g.fillStyle = prefs.col; g.fillRect(0, 0, 400, 300); g.globalAlpha = 1; return; }
     g.beginPath(); g.arc(200, 150, Math.max(3, px / 2), 0, 7); g.fillStyle = `rgba(184,31,86,${.06 + op * .22})`; g.fill(); g.lineWidth = 4; g.strokeStyle = '#b81f56'; g.stroke();
   });
@@ -325,30 +347,48 @@ $('studio').addEventListener('pointerdown', e => { const t = e.target; if (!t.cl
 document.addEventListener('touchstart', () => {}, { passive: true }); // Safari only shows pressed buttons when something listens
 $('more').onclick = () => { closePicker(); $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
 $('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); settle(); };
-$('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } remember(0, 0, W, H); wipe(X.paint); changed(); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
+$('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } const all = new Set(); addTiles(all, 0, 0, PW, PH); remember([...all].map(grab)); wipe(X.paint); changed(all); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
 
 const blob = (c, type = 'image/png', q) => new Promise(ok => c.toBlob(ok, type, q));
 const flat = (w, h) => { const c = mk(w, h), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(paint, 0, 0, w, h); g.drawImage(lines, 0, 0, w, h); return c; };
+const free = c => { c.width = c.height = 0; }; // Safari holds on to a canvas's memory until it is told otherwise
 const give = async (b, name) => {
   try {
     const f = new File([b], name, { type: b.type }); if (navigator.maxTouchPoints > 0 && navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f] }); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   } catch (e) { if (e?.name !== 'AbortError') toast('That could not be saved here. Please try again.'); }
 };
-$('share').onclick = async () => give(await blob(flat(W, H)), art.title.replace(/[^\w ]+/g, '').trim() + '.png');
+$('share').onclick = async () => give(await blob(flat(PW, PH)) || await blob(flat(W, H)), art.title.replace(/[^\w ]+/g, '').trim() + '.png');
 
-/* ---------- saving ---------- */
-let dirty = false, busy = false, saveT, saving = Promise.resolve();
-const changed = () => { dirty = true; clearTimeout(saveT); saveT = setTimeout(autosave, 1800); };
+/* ---------- saving ----------
+   Colour is saved as twelve pieces, and only the pieces that changed are written, so a save stays quick at any size. */
+const ACROSS = 3, DOWN = 4; let dirty = false, busy = false, saveT, saving = Promise.resolve(); const stale = new Set();
+const changed = tiles => {
+  if (tiles) for (const k of tiles) { const x = k % 100 * TILE, y = (k / 100 | 0) * TILE; for (let j = y / PH * DOWN | 0; j < DOWN && j * PH / DOWN < y + TILE; j++) for (let i = x / PW * ACROSS | 0; i < ACROSS && i * PW / ACROSS < x + TILE; i++) stale.add(j * ACROSS + i); }
+  dirty = true; clearTimeout(saveT); saveT = setTimeout(autosave, 1800);
+};
 const autosave = () => { if (cur) return changed(); return save(); };
-const save = () => { const a = art; return saving = saving.then(async () => {
-  if (!dirty || !a) return; dirty = false; busy = true;
-  // Every picture is taken before the first wait, because the canvases may be needed for another page by then.
-  try { const th = flat(420, 560), pb = blob(paint), lb = a.line || blob(lines); a.updated = Date.now(); a.thumb = th.toDataURL('image/jpeg', .85); a.paint = await pb; a.line = await lb; await Art.put(a); navigator.storage?.persist?.().catch(() => {}); }
-  catch { dirty = true; toast('Saving failed. The device may be out of space.', 5000); }
-  busy = false;
-}); };
-document.addEventListener('visibilitychange', () => { if (document.hidden) save(); }); addEventListener('pagehide', save);
+const piece = async i => { const w = PW / ACROSS, h = PH / DOWN, c = mk(w, h); c.getContext('2d').drawImage(paint, -(i % ACROSS) * w, -(i / ACROSS | 0) * h); const b = await blob(c); free(c); if (!b) throw new Error('no picture'); return b; };
+const save = () => {
+  const a = art; if (!dirty || !a) return saving; if (!alive()) { recover(); return saving; }
+  // Everything is copied off the canvases now, before any waiting, because they may be needed for another page by then.
+  dirty = false; const todo = [...stale], th = flat(420, 560), thumb = th.toDataURL('image/jpeg', .85), pieces = Promise.all(todo.map(piece)); stale.clear(); free(th); let line = a.line;
+  if (!line) { const c = mk(W, H), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(lines, 0, 0, W, H); line = blob(c).then(b => (free(c), b)); }
+  pieces.catch(() => {}); busy = true;
+  return saving = saving.then(async () => {
+    try { const got = await pieces, tiles = [...(a.tiles || Array(ACROSS * DOWN).fill(null))]; todo.forEach((i, n) => tiles[i] = got[n]); Object.assign(a, { tiles, thumb, line: await line, updated: Date.now() }); delete a.paint; await Art.put(a); navigator.storage?.persist?.().catch(() => {}); }
+    catch { if (art === a) { todo.forEach(i => stale.add(i)); dirty = true; } toast('Saving failed. The device may be out of space.', 5000); }
+    busy = false;
+  });
+};
+// If the device threw the canvases away, never save the empty page over her drawing. Load the last save at a size it can hold.
+const lower = () => { prefs.level = Math.min((prefs.level || 0) + 1, LEVELS.length - 1); savePrefs(); ready = false; };
+const recover = async () => { if (!art || opening) return; const id = art.id; art = null; lab = null; dirty = false; cur = null; clearTimeout(saveT); lower(); await saving; if (await Art.get(id)) { await resume(id); toast('The iPad ran low on memory. Your last save is open again.', 5000); } else { $('studio').hidden = true; shelves.back(); toast('The iPad ran low on memory. Please open the page again.', 5000); } };
+for (const c of [paint, live, lines]) c.addEventListener('contextlost', recover);
+// While a drawing is open and on screen a note is kept. Finding it at the next start means the app was shut down under her, so use less memory.
+const watch = on => { prefs.open = on; savePrefs(); };
+if (prefs.open) { lower(); watch(false); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(); watch(!document.hidden && !$('studio').hidden); }); addEventListener('pagehide', () => { save(); watch(false); });
 
 /* ---------- opening a drawing ---------- */
 // The screen appears at once with the picture flying in, and the real page is made ready behind it.
@@ -356,28 +396,43 @@ let opening = false;
 const open = async (a, prep, name, from) => {
   if (opening) return; opening = true; desk.ariaBusy = 'true'; const box = from?.getBoundingClientRect(), src = from?.src; let ghost = null;
   try {
-    await saving; clearTimeout(saveT); lab = null; art = null; undo = []; redo = []; dirty = false; setup(); [X.paint, X.live, X.lines, X.raw].forEach(wipe);
+    clearTimeout(saveT); lab = null; art = null; undo = []; redo = []; dirty = false; early = null; stale.clear(); setup(); [X.paint, X.live, X.lines, X.raw].forEach(wipe);
     fullScreen(false); $('studio').hidden = false; $('title').textContent = a.title; tool = tool === 'move' || tool === 'pick' ? 'brush' : tool; colours(); panel(); menu(); buttons(); fit(); $('toast').hidden = true;
     if (src && box.width) { const d = desk.getBoundingClientRect(); ghost = fly(src, box, { x: d.left + v.x, y: d.top + v.y, w: W * v.s, h: H * v.s }); }
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); // let the movement start before the heavy part
-    const im = await prep(); if (!ghost) lines.animate([{ opacity: 0 }, { opacity: 1 }], 200);
-    drawBrushes(); panel(); const r = findRegions(im, name); await ghost?.done; await new Promise(q => requestAnimationFrame(q)); ghost?.remove(); ghost = null; shelves.show(null);
-    recall(a.id, await r); art = a;
+    await prep(); plant(); if (!ghost) lines.animate([{ opacity: 0 }, { opacity: 1 }], 200);
+    drawBrushes(); panel(); const r = findRegions(name); await ghost?.done; await new Promise(q => requestAnimationFrame(q)); ghost?.remove(); ghost = null; shelves.show(null);
+    recall(a.id, await r); art = a; watch(true);
   } catch { ghost?.remove(); $('studio').hidden = true; shelves.back(); toast('That could not be opened.'); }
   opening = false; desk.ariaBusy = 'false';
 };
-const fresh = (title, draw, from) => open({ id: uid(), title }, async () => { const c = mk(W, H); Pages.render(c, draw); return toLines(c); }, from && 'built-in ' + title, from);
+// Pages that were drawn in code remember how, so they are always drawn at full sharpness. Do not change an old page's drawing: people have coloured it.
+const drawer = src => !src ? null : src.page === 'blank' ? () => {} : src.make ? Object.hasOwn(Pages.makers, src.make) && (() => Pages.makers[src.make](src.seed)) : Pages.list.find(p => p.id === src.page)?.draw;
+const drawLines = async (a, name) => { const d = drawer(a.src); if (d) { if (!known.has(name)) { Pages.render(mask, d); const im = X.mask.getImageData(0, 0, W, H), u = new Uint32Array(im.data.buffer); for (let i = 0; i < u.length; i++) u[i] = (255 - (u[i] & 255)) << 24; wipe(X.mask); early = ask(im); } Pages.render(raw, d); toLines(raw); wipe(X.raw); } else X.lines.drawImage(await image(a.line), 0, 0, PW, PH); };
+const fresh = (title, src, from) => { const a = { id: uid(), title, src }; const name = from && 'built-in ' + title; return open(a, () => drawLines(a, name), name, from); };
+// Drawings from before 1.7 did not note their page. If the name fits and the lines match, use the sharp version.
+const recognise = async a => {
+  const p = !a.src && Pages.list.find(p => p.name === a.title); if (!p) return; const small = f => { const c = mk(225, 300), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 225, 300); f(c, g); return g.getImageData(0, 0, 225, 300).data; };
+  const im = await image(a.line), big = mk(900, 1200); Pages.render(big, p.draw); const x = small((c, g) => { g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, 225, 300); }), y = small((c, g) => { g.imageSmoothingQuality = 'high'; g.drawImage(big, 0, 0, 225, 300); }); let d = 0; for (let i = 0; i < x.length; i += 4) d += Math.abs(x[i] - y[i]); if (d / (x.length / 4) < 8) a.src = { page: p.id };
+};
 const image = async b => { const i = new Image(), u = URL.createObjectURL(b); try { i.src = u; await i.decode(); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
-const resume = async (id, from) => { await saving; const a = await Art.get(id); if (a) await open(a, async () => { const [l, p] = await Promise.all([image(a.line), image(a.paint)]); X.lines.drawImage(l, 0, 0); X.paint.drawImage(p, 0, 0); }, a.id, from); };
-$('back').onclick = () => { if (opening) return; finish(false); land(); const s = save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); art = null; shelves.back(); s.then(() => { if ($('studio').hidden) shelves.refresh(); }); };
-const startPage = async (id, from) => { const p = await MyPages.get(id); if (p) await open({ id: uid(), title: p.title }, async () => { X.lines.drawImage(await image(p.line), 0, 0); }, p.id, from); };
+const resume = async (id, from) => {
+  await saving; const a = await Art.get(id); if (!a) return;
+  await open(a, async () => {
+    await recognise(a).catch(() => {}); await drawLines(a, a.id);
+    if (a.tiles) await Promise.all(a.tiles.map(async (b, i) => { if (b) X.paint.drawImage(await image(b), Math.round(i % ACROSS * PW / ACROSS), Math.round((i / ACROSS | 0) * PH / DOWN), Math.round(PW / ACROSS), Math.round(PH / DOWN)); }));
+    else { X.paint.imageSmoothingQuality = 'high'; X.paint.drawImage(await image(a.paint), 0, 0, PW, PH); for (let i = 0; i < ACROSS * DOWN; i++) stale.add(i); } // an older drawing: its first save moves it to the new form
+  }, a.id, from);
+};
+$('back').onclick = () => { if (opening) return; finish(false); land(); const s = save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); art = null; watch(false); shelves.back(); s.then(() => { if ($('studio').hidden) shelves.refresh(); }); };
+const startPage = async (id, from) => { const p = await MyPages.get(id); if (!p) return; const a = { id: uid(), title: p.title, src: p.src, line: p.line }; await open(a, () => drawLines(a, p.id), p.id, from); };
 const importFile = async f => {
-  const im = await image(f); await saving; setup(); wipe(X.lines); wipe(X.paint);
-  const c = mk(W, H), g = c.getContext('2d'), turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); toLines(c, true);
+  const im = await image(f); setup(); [X.lines, X.paint, X.raw].forEach(wipe);
+  const W = PW, H = PH, g = X.raw,  turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.save(); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); g.restore(); toLines(raw, true); wipe(X.raw);
   return { title: (f.name.replace(/\.\w+$/, '') || 'My page').slice(0, 40), line: await blob(lines), thumb: flat(420, 560).toDataURL('image/jpeg', .85) };
 };
-$('blank').onclick = () => fresh('Blank paper', () => {});
-document.querySelectorAll('[data-make]').forEach(b => b.onclick = () => { const k = b.dataset.make, s = Math.random() * 1e9 | 0; fresh('My ' + k, () => Pages.makers[k](s)); });
+$('blank').onclick = () => fresh('Blank paper', { page: 'blank' });
+document.querySelectorAll('[data-make]').forEach(b => b.onclick = () => { const k = b.dataset.make, s = Math.random() * 1e9 | 0; fresh('My ' + k, { make: k, seed: s }); });
 
 /* ---------- home ---------- */
 const shelves = initLibrary({ toast, startPage, startBuiltIn: fresh, resume, importFiles: importFile, prefs, savePrefs });
@@ -388,15 +443,32 @@ $('backup').onclick = async () => {
   // Building the file can outlast the tap that Safari needs for its share sheet, so sharing is a second tap.
   if (backupReady) { const b = backupReady; backupReady = null; $('backup').textContent = 'Save a backup'; return give(b, 'scribble-backup.json'); }
   const all = await Art.all(), pages = await MyPages.all(), folders = await Folders.all(); if (!all.length && !pages.length) return toast('Nothing to back up yet');
-  $('backup').textContent = 'Preparing'; const items = []; for (const a of all) items.push({ ...a, paint: await toURL(a.paint), line: await toURL(a.line) }); const mine = []; for (const p of pages) mine.push(p.line ? { ...p, line: await toURL(p.line) } : p);
-  backupReady = new Blob([JSON.stringify({ app: 'scribble', v: 2, items, pages: mine, folders })], { type: 'application/json' }); $('backup').textContent = 'Ready: tap to save it';
+  $('backup').textContent = 'Preparing';
+  // One row per line, so a large backup can be written and read back a piece at a time.
+  const rows = []; const row = (k, d) => rows.push((rows.length ? ',\n' : '') + JSON.stringify({ k, d }));
+  for (const f of folders) row('folder', f); for (const p of pages) row('page', p.line ? { ...p, line: await toURL(p.line) } : p);
+  for (const { paint: p, tiles: t, line: l, ...a } of all) row('art', { ...a, line: await toURL(l), ...(t ? { tiles: await Promise.all(t.map(b => b && toURL(b))) } : { paint: await toURL(p) }) });
+  backupReady = new Blob(['{"app":"scribble","v":3,"rows":[\n', ...rows, '\n]}'], { type: 'application/json' }); $('backup').textContent = 'Ready: tap to save it';
 };
+const bring = {
+  art: async a => {
+    if (!/^data:image\/jpeg/.test(a.thumb)) throw 0; const old = await Art.get(a.id); if (old && old.updated >= a.updated) return;
+    const s = a.src, src = s && (s.make ? { make: String(s.make), seed: +s.seed } : { page: String(s.page) }), b = { id: String(a.id), title: String(a.title), updated: +a.updated, finished: !!a.finished, thumb: a.thumb, line: fromURL(a.line) };
+    if (src) b.src = src; if (a.tiles) b.tiles = a.tiles.map(t => t && fromURL(t)); else b.paint = fromURL(a.paint); await Art.put(b);
+  },
+  folder: async f => { if (!await Folders.get(f.id)) await Folders.put({ id: String(f.id), name: String(f.name), added: +f.added }); },
+  page: async p => { if (p.line && !/^data:image\/jpeg/.test(p.thumb)) throw 0; if (await MyPages.get(p.id)) return; const s = p.src, q = { id: String(p.id), folder: p.folder ? String(p.folder) : null }; if (s) q.src = s.make ? { make: String(s.make), seed: +s.seed } : { page: String(s.page) }; await MyPages.put(p.line ? { ...q, title: String(p.title), added: +p.added, line: fromURL(p.line), thumb: p.thumb } : q); }
+};
+const eachLine = async (f, go) => { const r = f.stream().pipeThrough(new TextDecoderStream()).getReader(); let bits = []; for (;;) { const { done, value } = await r.read(); if (done) break; const l = value.split('\n'); bits.push(l[0]); for (let i = 1; i < l.length; i++) { await go(bits.join('')); bits = [l[i]]; } } await go(bits.join('')); };
 $('restoreFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { const j = JSON.parse(await f.text()); if (!['scribble', 'colour-tin'].includes(j.app)) throw 0; for (const a of j.items) { if (!/^data:image\/jpeg/.test(a.thumb)) throw 0; const old = await Art.get(a.id); if (!old || old.updated < a.updated) await Art.put({ id: String(a.id), title: String(a.title), updated: +a.updated, finished: !!a.finished, thumb: a.thumb, paint: fromURL(a.paint), line: fromURL(a.line) }); }
-    for (const f of j.folders || []) if (!await Folders.get(f.id)) await Folders.put({ id: String(f.id), name: String(f.name), added: +f.added });
-    for (const p of j.pages || []) { if (p.line && !/^data:image\/jpeg/.test(p.thumb)) throw 0; if (await MyPages.get(p.id)) continue; const q = { id: String(p.id), folder: p.folder ? String(p.folder) : null }; await MyPages.put(p.line ? { ...q, title: String(p.title), added: +p.added, line: fromURL(p.line), thumb: p.thumb } : q); }
-    if (!j.pages) await shelves.adopt(); // older backups had no pages of their own
+  try {
+    if ((await f.slice(0, 40).text()).startsWith('{"app":"scribble","v":3,')) await eachLine(f, async l => { if (!l.startsWith('{"k":')) return; const { k, d } = JSON.parse(l.replace(/,$/, '')); if (Object.hasOwn(bring, k)) await bring[k](d); });
+    else {
+      const j = JSON.parse(await f.text()); if (!['scribble', 'colour-tin'].includes(j.app)) throw 0;
+      for (const a of j.items) await bring.art(a); for (const q of j.folders || []) await bring.folder(q); for (const p of j.pages || []) await bring.page(p);
+      if (!j.pages) await shelves.adopt(); // older backups had no pages of their own
+    }
     toast('Backup restored'); shelves.refresh(); }
   catch { toast('That is not a Scribble backup.'); }
 };
@@ -404,7 +476,7 @@ $('restoreFile').onchange = async e => {
   const cols = 'ffc93c f76707 e03131 ff8fab ffffff 9b5de5 4c6ef5 22b8cf 12b886 82c91e ffd43b fd7e14 7a3b1d f783ac 74c0fc 5f3dc4 2b8a3e ffe8a1 e8590c 1864ab'.split(' ');
   $('pencils').innerHTML = cols.map((c, i) => { const y = 12 + [26, 4, 44, 16, 58, 30, 0, 50, 22, 38][i % 10]; return `<g transform="translate(${i * 60},${y})"><path d="M30 0L55 74V200H5V74z" fill="#f1d3ae"/><path d="M30 0L38 24Q30 29 22 24z" fill="#${c}"/><path d="M5 74Q13 60 21.6 74T38.4 74T55 74V200H5z" fill="#${c}"/><path d="M21.6 74V200H38.4V74Q30 60 21.6 74z" fill="#fff" opacity=".22"/><path d="M38.4 74V200H55V74Q46 60 38.4 74z" fill="#2a1a22" opacity=".14"/></g>`; }).join('');
 }
-shelves.start().then(() => setTimeout(drawBrushes, 900)); // brush pictures are ready before she opens a page
+shelves.start().then(() => { ['paper', 'fine', 'wax', 'weave', 'cloud'].forEach((k, i) => setTimeout(Engine.grain, 700 + i * 90, k)); setTimeout(drawBrushes, 1250); }); // textures and brush pictures are ready before she opens a page
 
 /* ---------- the app itself: updates and sharing ---------- */
 startPwa(() => $('studio').hidden && !busy && !dirty); // never swap versions while a drawing is open
@@ -419,4 +491,4 @@ $('update').onclick = async () => {
   b.disabled = false;
 };
 $('shareApp').onclick = async () => { const r = await shareApp('Scribble', 'An ad-free colouring book for iPad.'); if (r === 'copied') toast('Link copied'); if (r === 'failed') toast(appUrl(), 9000); };
-if (import.meta.env.DEV || import.meta.env.MODE === 'test') window.__tin = { boxes: () => boxes, v };
+if (import.meta.env.DEV || import.meta.env.MODE === 'test') window.__tin = { boxes: () => boxes, v, recover: () => recover() };

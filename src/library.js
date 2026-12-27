@@ -1,6 +1,6 @@
 /* The Home and Library screens: pages to colour, folders, and drawings already started. */
 import { Pages } from './pages.js';
-import { glide } from './ui.js';
+import { calm, glide } from './ui.js';
 import { Art, MyPages, Folders, durable, uid } from './store.js';
 
 const $ = id => document.getElementById(id);
@@ -29,7 +29,10 @@ export const initLibrary = ({ toast, startPage, startBuiltIn, resume, importFile
   /* ---------- pages ---------- */
   const shots = {}; // small pictures of the built-in pages, drawn once and one at a time
   const shot = p => shots[p.id] ||= new Promise(ok => setTimeout(() => { const c = document.createElement('canvas'); c.width = 420; c.height = 560; Pages.render(c, p.draw); ok(shots[p.id] = c.toDataURL('image/jpeg', .9)); }, 15 * drawn++));
-  const picture = p => { const i = new Image(), u = p.thumb || shot(p); i.alt = ''; if (typeof u === 'string') i.src = u; else { i.className = 'wait'; u.then(q => { i.src = q; i.className = ''; }); } return i; };
+  const make = p => { const i = new Image(), u = p.thumb || shot(p); i.alt = ''; i.decoding = 'sync'; if (typeof u === 'string') i.src = u; else { i.className = 'wait'; u.then(q => { i.src = q; i.className = ''; }); } return i; };
+  // Pictures are kept between visits. Making them again each time is what made the screens flicker.
+  const kept = new Map(), keep = (id, stamp, make) => { const k = kept.get(id); if (k?.stamp === stamp) return k.pic; const pic = make(); kept.set(id, { stamp, pic }); return pic; };
+  const drawnAs = {}, same = (box, key) => { if (drawnAs[box] === key) return true; drawnAs[box] = key; return false; };
   const load = async () => {
     const [mine, folders] = await Promise.all([MyPages.all(), Folders.all()]), ids = new Set(folders.map(f => f.id)), home = p => ids.has(p?.folder) ? p.folder : null, at = new Map(mine.map(p => [p.id, p]));
     const own = mine.filter(p => p.line).sort((a, b) => b.added - a.added).map(p => ({ ...p, own: true, folder: home(p) }));
@@ -55,14 +58,15 @@ export const initLibrary = ({ toast, startPage, startBuiltIn, resume, importFile
     const { folders, pages } = await load(), f = folders.find(q => q.id === folder); if (!f) folder = null;
     const list = pages.filter(p => p.folder === folder);
     $('pagesTitle').textContent = f ? f.name : 'Pages'; $('folderBack').hidden = !f; $('folderMenu').hidden = !f; $('newFolder').hidden = !!f || !!picking;
-    $('select').textContent = picking ? 'Cancel' : 'Select'; $('select').hidden = !list.length; $('folderMenu').onclick = () => folderMenu(f);
+    $('select').textContent = picking ? 'Cancel' : 'Select'; $('select').hidden = !list.length; $('folderMenu').onclick = () => folderMenu(f); $('pagesEmpty').hidden = !!list.length || !f; pickBar();
+    if (!picking && same('pages', JSON.stringify([folder, folders.map(q => [q.id, q.name]), pages.map(p => [p.id, p.title, p.folder])]))) return; if (picking) drawnAs.pages = null;
+    const picture = p => keep('p' + p.id, 0, () => make(p));
     $('pages').replaceChildren(
       ...(f || picking ? [] : folders.map(q => { const inside = pages.filter(p => p.folder === q.id), m = el('span', 'mosaic', ...inside.slice(0, 4).map(picture)); if (!inside.length) m.innerHTML = FOLDER; const d = card(q.name, m, () => { folder = q.id; showPages().then(fade); $('pagesTitle').scrollIntoView({ block: 'nearest' }); }, () => folderMenu(q), inside.length === 1 ? '1 picture' : inside.length + ' pictures'); d.classList.add('folder'); return d; })),
       ...list.map(p => {
-        if (!picking) return card(p.title, picture(p), pic => p.own ? startPage(p.id, pic) : startBuiltIn(p.title, p.draw, pic), () => pageMenu(p));
+        if (!picking) return card(p.title, picture(p), pic => p.own ? startPage(p.id, pic) : startBuiltIn(p.title, { page: p.id }, pic), () => pageMenu(p));
         const d = card(p.title, picture(p), () => { picking.has(p.id) ? picking.delete(p.id) : picking.set(p.id, p); mark(); }), k = el('span', 'tick'), mark = () => { const on = picking.has(p.id); d.classList.toggle('picked', on); d.firstChild.ariaPressed = on; pickBar(); }; k.innerHTML = TICK; d.append(k); d.firstChild.ariaPressed = picking.has(p.id); d.classList.toggle('picked', picking.has(p.id)); return d;
       }));
-    $('pagesEmpty').hidden = !!list.length || !f; pickBar();
   };
   const pickBar = () => { $('pickBar').hidden = !picking || tab !== 'home'; if (picking) { $('pickCount').textContent = picking.size + ' selected'; $('pickMove').disabled = !picking.size; } };
   const fade = () => $('pages').animate([{ opacity: 0 }, { opacity: 1 }], 160);
@@ -83,7 +87,8 @@ export const initLibrary = ({ toast, startPage, startBuiltIn, resume, importFile
     document.querySelectorAll('[data-shelf]').forEach(b => { const on = b.dataset.shelf === prefs.shelf; b.classList.toggle('on', on); b.ariaPressed = on; });
     glide($('shelfTabs')); $('mineEmpty').hidden = !!list.length; $('emptyGo').hidden = !!all.length;
     [$('emptyTitle').textContent, $('emptyText').textContent] = !all.length ? ['Your drawings will live here', 'Start any page and it saves here by itself.'] : prefs.shelf === 'done' ? ['Nothing finished yet', 'Tap the dots under a drawing to mark it as finished.'] : ['All done', 'Every drawing is finished.'];
-    $('mine').replaceChildren(...list.map(a => { const i = new Image(); i.src = a.thumb; i.alt = ''; const d = card(a.title, i, pic => resume(a.id, pic), () => artMenu(a), (a.finished ? 'Finished, ' : 'In progress, ') + when(a.updated)); if (a.finished) { const k = el('span', 'tick'); k.innerHTML = TICK; d.append(k); d.classList.add('picked'); } return d; }));
+    if (same('mine', JSON.stringify(list.map(a => [a.id, a.title, a.updated, a.finished])))) return;
+    $('mine').replaceChildren(...list.map(a => { const i = keep('a' + a.id, a.updated, () => { const i = new Image(); i.decoding = 'sync'; i.src = a.thumb; i.alt = ''; return i; }), d = card(a.title, i, pic => resume(a.id, pic), () => artMenu(a), (a.finished ? 'Finished, ' : 'In progress, ') + when(a.updated)); if (a.finished) { const k = el('span', 'tick'); k.innerHTML = TICK; d.append(k); d.classList.add('picked'); } return d; }));
   };
   const change = (id, patch) => guard(async () => { await Art.put({ ...(await Art.get(id)), ...patch }); showArt(); })();
   const artMenu = a => openSheet(a.title, act(a.finished ? 'Mark as in progress' : 'Mark as finished', () => change(a.id, { finished: !a.finished })), act('Rename', () => askName('Rename drawing', a.title, title => change(a.id, { title }))),
@@ -91,7 +96,7 @@ export const initLibrary = ({ toast, startPage, startBuiltIn, resume, importFile
   document.querySelectorAll('[data-shelf]').forEach(b => b.onclick = () => { prefs.shelf = b.dataset.shelf; savePrefs(); showArt(); });
 
   // A drawing keeps its own line art, so its uncoloured page can be recovered from it.
-  const addFrom = async (a, id) => { const i = new Image(), u = URL.createObjectURL(a.line); i.src = u; await i.decode(); const c = document.createElement('canvas'); c.width = 420; c.height = 560; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 420, 560); g.imageSmoothingQuality = 'high'; g.drawImage(i, 0, 0, 420, 560); URL.revokeObjectURL(u); await MyPages.put({ id, title: a.title, folder: null, added: a.updated || Date.now(), line: a.line, thumb: c.toDataURL('image/jpeg', .85) }); };
+  const addFrom = async (a, id) => { const i = new Image(), u = URL.createObjectURL(a.line); i.src = u; await i.decode(); const c = document.createElement('canvas'); c.width = 420; c.height = 560; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 420, 560); g.imageSmoothingQuality = 'high'; g.drawImage(i, 0, 0, 420, 560); URL.revokeObjectURL(u); await MyPages.put({ id, title: a.title, folder: null, added: a.updated || Date.now(), line: a.line, ...(a.src && { src: a.src }), thumb: c.toDataURL('image/jpeg', .85) }); };
   // Pictures imported before Pages could hold them only exist inside drawings. Give each one a page, once.
   const adopt = async () => {
     const known = new Set([...Pages.list.map(p => p.name), 'My mandala', 'My garden', 'My quilt', 'Blank paper']), have = new Set((await MyPages.all()).map(p => p.title));
@@ -99,12 +104,16 @@ export const initLibrary = ({ toast, startPage, startBuiltIn, resume, importFile
   };
 
   /* ---------- switching screens ---------- */
-  const spot = {}; // how far down each screen was, so coming back lands in the same place
+  // Both screens stay in place, one over the other. The new one fades in on top while the old one is still there, so nothing blinks.
+  const filled = new Set(), render = t => (filled.add(t), t === 'home' ? showPages() : showArt());
+  let shown = null;
   const show = async t => { // null hides both while she is colouring
-    for (const k of ['home', 'library']) if (!$(k).hidden) spot[k] = $(k).scrollTop;
-    if (t) tab = t; $('home').hidden = t !== 'home'; $('library').hidden = t !== 'library'; $('tabs').hidden = !t; closeSheet();
+    if (t) tab = t; shown = t; $('tabs').hidden = !t; closeSheet();
     document.querySelectorAll('[data-go]').forEach(b => { const on = b.dataset.go === tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
-    if (!t) { picking = null; $('pickBar').hidden = true; return; } glide($('tabs')); $(t).scrollTop = spot[t] || 0; await (t === 'home' ? showPages() : showArt()); $(t).scrollTop = spot[t] || 0;
+    if (!t) { picking = null; $('pickBar').hidden = true; $('home').hidden = $('library').hidden = true; return; }
+    glide($('tabs')); const late = filled.has(t); if (!late) await render(t); if (shown !== t) return; // the first time, fill it before showing it
+    const other = $(t === 'home' ? 'library' : 'home'), cross = !other.hidden && $(t).hidden; $(t).hidden = false; other.hidden = true; if (cross && !calm()) $(t).animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+    if (late) await render(t);
   };
   document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { if (b.dataset.go === 'home' && tab === 'home') { folder = null; $('home').scrollTo({ top: 0, behavior: 'smooth' }); } picking = null; show(b.dataset.go); });
   $('emptyGo').onclick = () => show('home');
