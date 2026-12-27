@@ -77,7 +77,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 #side{grid-area:side;background:var(--panel);display:flex;flex-direction:column;overflow:hidden;padding:0 0 env(safe-area-inset-bottom)}
 #studio.full #side{display:none}
 #studio.full{grid-template-columns:minmax(0,1fr) 0}#studio.full.left{grid-template-columns:0 minmax(0,1fr)}
-#tools{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:8px 10px}
+#tools{display:grid;grid-template-columns:repeat(6,1fr);gap:2px;padding:8px 8px}
 #tools button{display:grid;justify-items:center;gap:2px;padding:7px 0 5px;border-radius:12px;font-size:13px;color:var(--soft)}
 #tools button.on{background:var(--rasp);color:#fff}
 .box{padding:6px 14px 10px}
@@ -103,8 +103,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
 .bl button{border-radius:12px;padding:6px 8px 5px;text-align:left;font-size:13px;line-height:1.2;font-weight:600;background:#f6f3f4}
 .bl button.on{background:var(--tint);box-shadow:inset 0 0 0 2.5px var(--rasp)}
 .bl canvas{display:block;width:100%;height:34px}
-#fillBox{border-top:1.5px solid var(--rule);padding:12px 14px;flex:1;overflow-y:auto}
-#fillBox p,#otherBox{font-size:15px;color:var(--soft)}
+#fillBox,#mixBox{border-top:1.5px solid var(--rule);padding:12px 14px;flex:1;overflow-y:auto}
+#fillBox p,#mixBox p,#otherBox{font-size:15px;color:var(--soft)}
 #otherBox{border-top:1.5px solid var(--rule);padding:12px 14px;flex:1;margin:0}
 #menu{position:absolute;right:10px;top:calc(env(safe-area-inset-top) + 58px);background:#fff;border-radius:16px;box-shadow:0 8px 30px #0004;padding:8px;z-index:5;width:280px}
 #menu button{display:flex;justify-content:space-between;width:100%;min-height:48px;align-items:center;padding:0 12px;border-radius:10px;text-align:left}
@@ -115,16 +115,16 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
  #studio.full,#studio.full.left{grid-template-columns:minmax(0,1fr)}
  #side{display:grid;grid-template:"t c" auto "s c" auto/1fr 1fr;height:auto}
  #tools{grid-area:t}#sliders{grid-area:s}#colour{grid-area:c;border:0}
- #brushBox,#fillBox,#otherBox{grid-column:1/3}
+ #brushBox,#fillBox,#mixBox,#otherBox{grid-column:1/3}
  #brushBox{overflow-x:auto;overflow-y:hidden;display:flex;gap:12px;padding:0 12px 10px;touch-action:pan-x}
  #brushBox h3{padding:6px 2px 4px}#brushBox>div{flex:none}.bl{display:flex}.bl button{width:112px;flex:none}
  #sw{grid-template-columns:repeat(6,1fr)}#sw button{aspect-ratio:1.5}
 }
 @media (max-width:600px){
- #side{grid-template:"t" auto "s" auto "c" auto/minmax(0,1fr)}#brushBox,#fillBox,#otherBox{grid-column:1}
+ #side{grid-template:"t" auto "s" auto "c" auto/minmax(0,1fr)}#brushBox,#fillBox,#mixBox,#otherBox{grid-column:1}
  #tools{padding:4px 8px}#tools button{padding:4px 0 2px}#sliders{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 12px}.sl{grid-template-columns:auto 1fr}.sl output{display:none}
  #colour{padding:2px 12px 6px}#sw{grid-template-columns:repeat(12,1fr);gap:4px;margin-top:6px}#sw button{aspect-ratio:.7;border-radius:6px}#recent{display:none}
- #lock span,#full,#fit{display:none!important}#bar{gap:0;padding-inline:4px}#fillBox p{margin:6px 0}#title{font-size:14px}
+ #lock span,#full,#fit{display:none!important}#bar{gap:0;padding-inline:4px}#fillBox p,#mixBox p{margin:6px 0}#title{font-size:14px}
 }
 </style>
 <section id="studio" hidden aria-label="Colouring">
@@ -143,6 +143,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
   <aside id="side">
     <div id="tools">
       <button data-tool="brush"><svg class="i"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L9 18.5zM14 6.5l3 3"/></svg>Brush</button>
+      <button data-tool="blend"><svg class="i"><path d="M12 3s6 6.5 6 11a6 6 0 01-12 0c0-4.5 6-11 6-11zM8.5 15c2-1.5 5 1.5 7 0"/></svg>Blend</button>
       <button data-tool="fill"><svg class="i"><path d="M5 12l7-7 7 7-7 7zM5 12h14M9 2l3 3M21 16c1 1.5 1 3.5 0 3.5s-1-2 0-3.5"/></svg>Fill</button>
       <button data-tool="erase"><svg class="i"><path d="M4 15L14 5l6 6-8 8H8zM9 10l6 6M12 19h8"/></svg>Eraser</button>
       <button data-tool="pick"><svg class="i"><path d="M4 20l1-4 8-8 3 3-8 8zM12 6l6 6M15 7l2-2a2 2 0 013 3l-2 2"/></svg>Pick</button>
@@ -161,6 +162,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
     <div id="brushBox"></div>
     <div id="fillBox" hidden><div class="row" id="fillKinds"><button class="pill" data-fill="flat">Flat</button><button class="pill" data-fill="linear">Blend</button><button class="pill" data-fill="radial">Glow</button></div>
       <div id="second" class="now" style="margin-top:12px"><span>Fades to</span><label class="chip" id="chip2"><input type="color" id="custom2" aria-label="Second colour"></label><button id="swap" class="pill" style="width:auto;display:inline-flex">Swap</button></div><p id="fillTip"></p></div>
+    <div id="mixBox" hidden><div class="row" id="mixKinds"></div><p id="mixTip"></p></div>
     <p id="otherBox" hidden></p>
   </aside>
   <div id="menu" hidden>

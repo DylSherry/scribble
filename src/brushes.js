@@ -83,22 +83,10 @@ export const Engine = (() => {
     return cols.map(q => { const c = mk(T), g = c.getContext('2d'); g.fillStyle = q; g.fillRect(0, 0, T, T); g.globalCompositeOperation = 'destination-in'; g.drawImage(tip(b.tip), 0, 0); return c; });
   };
 
-  class Stroke {
-    constructor(ctx, b, size, col) { Object.assign(this, { ctx, b, size, tips: tinted(b, col), pts: [], left: 0, dist: 0, box: null }); }
+  // Follows the Pencil and asks for a dab at even gaps. Brushes and blenders both build on it.
+  class Path {
+    constructor() { Object.assign(this, { pts: [], left: 0, dist: 0, box: null }); }
     grow(x, y, r) { const q = this.box; if (!q) this.box = [x - r, y - r, x + r, y + r]; else { q[0] = Math.min(q[0], x - r); q[1] = Math.min(q[1], y - r); q[2] = Math.max(q[2], x + r); q[3] = Math.max(q[3], y + r); } }
-    dab(x, y, p, t, dir) {
-      const b = this.b, c = this.ctx, pr = Math.min(1, Math.pow(p * 1.45, .85));
-      let s = this.size * (1 - b.ps + b.ps * pr), a = b.flow * (1 - b.pa + b.pa * pr);
-      if (b.tilt) { s *= 1 + t * b.tilt; a *= 1 - t * .45; }
-      const next = Math.max(.7, s * b.sp);
-      if (b.scat) { const q = Math.sqrt(Math.random()) * s * b.scat, w = Math.random() * 7; x += Math.cos(w) * q; y += Math.sin(w) * q; s *= b.bit * (.5 + Math.random()); }
-      const n = this.tips.length, im = this.tips[n === 1 ? 0 : b.tint === 'hue' ? (this.dist / 6 | 0) % n : Math.random() * n | 0];
-      c.globalAlpha = Math.min(1, a);
-      const r = b.nib != null ? b.nib : b.rot === 'any' ? Math.random() * 6.28 : b.rot === 'dir' ? dir : 0;
-      if (r) { const k = Math.cos(r), q = Math.sin(r); c.setTransform(k, q, -q, k, x, y); } else c.setTransform(1, 0, 0, 1, x, y);
-      const h = b.nib != null ? s * .24 : s; c.drawImage(im, -s / 2, -h / 2, s, h);
-      this.grow(x, y, s * .72 + 2); return next;
-    }
     // Curve through the midpoints of the raw samples, so fast strokes stay smooth.
     add(x, y, p, t = 0) {
       const P = this.pts; P.push([x, y, p, t]); const n = P.length;
@@ -115,6 +103,23 @@ export const Engine = (() => {
     end() { const P = this.pts, n = P.length; if (n > 1) { const a = P[n - 2], b = P[n - 1], m = a.map((v, i) => (v + b[i]) / 2); this.curve(m, m, b); } }
     take() { const b = this.box; this.box = null; return b; }
   }
+
+  class Stroke extends Path {
+    constructor(ctx, b, size, col) { super(); Object.assign(this, { ctx, b, size, tips: tinted(b, col) }); }
+    dab(x, y, p, t, dir) {
+      const b = this.b, c = this.ctx, pr = Math.min(1, Math.pow(p * 1.45, .85));
+      let s = this.size * (1 - b.ps + b.ps * pr), a = b.flow * (1 - b.pa + b.pa * pr);
+      if (b.tilt) { s *= 1 + t * b.tilt; a *= 1 - t * .45; }
+      const next = Math.max(.7, s * b.sp);
+      if (b.scat) { const q = Math.sqrt(Math.random()) * s * b.scat, w = Math.random() * 7; x += Math.cos(w) * q; y += Math.sin(w) * q; s *= b.bit * (.5 + Math.random()); }
+      const n = this.tips.length, im = this.tips[n === 1 ? 0 : b.tint === 'hue' ? (this.dist / 6 | 0) % n : Math.random() * n | 0];
+      c.globalAlpha = Math.min(1, a);
+      const r = b.nib != null ? b.nib : b.rot === 'any' ? Math.random() * 6.28 : b.rot === 'dir' ? dir : 0;
+      if (r) { const k = Math.cos(r), q = Math.sin(r); c.setTransform(k, q, -q, k, x, y); } else c.setTransform(1, 0, 0, 1, x, y);
+      const h = b.nib != null ? s * .24 : s; c.drawImage(im, -s / 2, -h / 2, s, h);
+      this.grow(x, y, s * .72 + 2); return next;
+    }
+  }
   const patterns = new Map();
   const cut = (ctx, kind, x, y, w, h) => { const key = kind; let p = patterns.get(key); if (!p) patterns.set(key, p = ctx.createPattern(grain(kind), 'repeat')); ctx.globalCompositeOperation = 'destination-in'; ctx.fillStyle = p; ctx.fillRect(x, y, w, h); ctx.globalCompositeOperation = 'source-over'; };
 
@@ -125,5 +130,5 @@ export const Engine = (() => {
     for (let i = 0; i <= 30; i++) { const t = i / 30; s.add(w * .09 + t * w * .82, h * .5 + Math.sin(t * 6.28) * h * .16, .12 + .75 * Math.sin(t * 3.14)); } s.end();
     const g = canvas.getContext('2d'); g.clearRect(0, 0, w, h); g.drawImage(raw, 0, 0); dye(g, b, col, 0, 0, w, h); if (b.grain) cut(g, b.grain, 0, 0, w, h);
   };
-  return { Stroke, cut, dye, preview, mk };
+  return { Path, Stroke, cut, dye, preview, mk };
 })();

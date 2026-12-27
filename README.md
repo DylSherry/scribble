@@ -10,6 +10,7 @@ An ad-free colouring book for iPad and Apple Pencil. Installs to the Home Screen
 
 - `src/pages.js`: the colouring pages. Add one to `list` to make it appear.
 - `src/brushes.js`: every brush is one line of settings. Copy a line to add a brush.
+- `src/blend.js`: the Blend tool (Soften and Smudge).
 - `src/app.js`: drawing, regions, undo, saving.
 - `src/pwa.ts`: version, updates, sharing.
 - `icon.svg`: the icon. Run `npm run icons` after changing it.

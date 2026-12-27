@@ -1,5 +1,6 @@
 import { PAGE_W, PAGE_H, Pages } from './pages.js';
 import { BRUSHES, ERASER, Engine } from './brushes.js';
+import { BLENDERS, Blend } from './blend.js';
 import { VERSION, findUpdate, installUpdate, shareApp, appUrl, inIosBrowser, startPwa } from './pwa';
 
 const $ = id => document.getElementById(id), W = PAGE_W, H = PAGE_H, mk = Engine.mk;
@@ -16,7 +17,7 @@ const Art = {
   put: async a => { if (!(await db)) { durable = false; mem.set(a.id, a); } else await store('readwrite', s => s.put(a)); },
   del: async id => { mem.delete(id); await store('readwrite', s => s.delete(id)); }
 };
-const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, fill: 'flat', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
+const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem('scribble', JSON.stringify(prefs)); } catch {} };
 
 /* ---------- canvases ---------- */
@@ -65,28 +66,50 @@ const useMask = (x, y) => {
 /* ---------- undo: only the changed rectangle is kept ---------- */
 let undo = [], redo = [];
 const snap = (x, y, w, h) => ({ x, y, im: X.paint.getImageData(x, y, w, h) });
-const remember = (x, y, w, h) => { undo.push(snap(x, y, w, h)); redo = []; let b = 0; for (let i = undo.length - 1; i >= 0; i--) if ((b += undo[i].im.data.length) > 230e6 || undo.length - i > 80) { undo.splice(0, i + 1); break; } buttons(); };
+const remember = (x, y, w, h, before) => { undo.push(before || snap(x, y, w, h)); redo = []; let b = 0; for (let i = undo.length - 1; i >= 0; i--) if ((b += undo[i].im.data.length) > 230e6 || undo.length - i > 80) { undo.splice(0, i + 1); break; } buttons(); };
 const step = (from, to) => { if (cur || !from.length) return; const p = from.pop(); to.push(snap(p.x, p.y, p.im.width, p.im.height)); X.paint.putImageData(p.im, p.x, p.y); buttons(); changed(); };
 const doUndo = () => step(undo, redo), doRedo = () => step(redo, undo);
 const buttons = () => { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; };
 
 /* ---------- drawing ---------- */
 let tool = 'brush', cur = null, art = null, frame = 0;
-const brushOf = id => id === 'erase' ? ERASER : BRUSHES.flatMap(g => g[1]).find(b => b.id === id) || BRUSHES[0][1][0];
-const key = () => tool === 'erase' ? 'erase' : tool === 'fill' ? 'fill' : prefs.brush;
+const brushOf = id => id === 'erase' ? ERASER : BLENDERS.find(b => b.id === id) || BRUSHES.flatMap(g => g[1]).find(b => b.id === id) || BRUSHES[0][1][0];
+const key = () => tool === 'erase' ? 'erase' : tool === 'fill' ? 'fill' : tool === 'blend' ? prefs.blend : prefs.brush;
 const sizeOf = () => prefs.sizes[key()] ?? brushOf(key()).size, opOf = () => prefs.ops[key()] ?? (key() === 'fill' ? 100 : brushOf(key()).op);
 const rect = b => { const x = Math.max(0, Math.floor(b[0])), y = Math.max(0, Math.floor(b[1])); return [x, y, Math.min(W, Math.ceil(b[2])) - x, Math.min(H, Math.ceil(b[3])) - y]; };
 const showLive = (op, blend) => { live.style.opacity = op; live.style.mixBlendMode = blend || 'normal'; };
 
+// Blending edits a copy of the page in memory. Pixels are fetched a tile at a time, and the untouched tiles are kept for undo.
+const TILE = 256; let work = null;
+const beginBlend = (x, y, p) => {
+  work ||= new ImageData(W, H); const old = new Map();
+  const load = (x0, y0, x1, y1) => { for (let j = y0 / TILE | 0; j * TILE < y1; j++) for (let i = x0 / TILE | 0; i * TILE < x1; i++) { const k = j * 100 + i; if (old.has(k)) continue; const tx = i * TILE, ty = j * TILE, t = X.paint.getImageData(tx, ty, Math.min(TILE, W - tx), Math.min(TILE, H - ty)); old.set(k, { x: tx, y: ty, im: t }); for (let r = 0; r < t.height; r++) work.data.set(t.data.subarray(r * t.width * 4, (r + 1) * t.width * 4), ((ty + r) * W + tx) * 4); } };
+  if (prefs.lock) useMask(x, y);
+  cur = { kind: 'blend', all: null, old, s: new Blend({ data: work.data, w: W, h: H, ids: prefs.lock ? lab : null, id: maskId, load }, brushOf(key()), sizeOf(), opOf() / 100) };
+  cur.s.add(x, y, p); queue();
+};
+const widen = (x, y, w, h) => { const a = cur.all; cur.all = a ? [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x + w), Math.max(a[3], y + h)] : [x, y, x + w, y + h]; };
+const showBlend = () => { const b = cur.s.take(); if (!b) return; const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; widen(x, y, w, h);
+  cur.s.load(x, y, x + w, y + h); // one frame's rectangle can cover corners no dab touched
+  X.paint.putImageData(work, 0, 0, x, y, w, h); };
+const endBlend = ok => {
+  if (ok) cur.s.end(); showBlend(); if (!cur.all) return;
+  if (!ok) { for (const t of cur.old.values()) X.paint.putImageData(t.im, t.x, t.y); return; }
+  const [x, y, w, h] = rect(cur.all), was = snap(x, y, w, h);
+  for (const t of cur.old.values()) { const x0 = Math.max(x, t.x), x1 = Math.min(x + w, t.x + t.im.width); if (x1 <= x0) continue; for (let r = Math.max(y, t.y); r < Math.min(y + h, t.y + t.im.height); r++) { const o = ((r - t.y) * t.im.width + x0 - t.x) * 4; was.im.data.set(t.im.data.subarray(o, o + (x1 - x0) * 4), ((r - y) * w + x0 - x) * 4); } }
+  remember(x, y, w, h, was); changed();
+};
+
 const begin = (x, y, p, t) => {
+  if (tool === 'blend') return beginBlend(x, y, p);
   const b = brushOf(key()), erase = tool === 'erase'; if (prefs.lock) useMask(x, y);
   const col = erase ? '#ffffff' : prefs.col; cur = { kind: 'stroke', b, col, erase, lock: prefs.lock, op: opOf() / 100, all: null, s: new Engine.Stroke(X.raw, b, sizeOf(), col) };
   showLive(cur.op, b.blend); cur.s.add(x, y, p, t); queue();
 };
 const queue = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; compose(); }); };
 const compose = () => {
-  if (!cur || cur.kind !== 'stroke') return; const b = cur.s.take(); if (!b) return;
-  const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; const a = cur.all; cur.all = a ? [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x + w), Math.max(a[3], y + h)] : [x, y, x + w, y + h];
+  if (cur?.kind === 'blend') return showBlend(); if (!cur || cur.kind !== 'stroke') return; const b = cur.s.take(); if (!b) return;
+  const [x, y, w, h] = rect(b); if (w <= 0 || h <= 0) return; widen(x, y, w, h);
   const c = X.live; c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.clearRect(x, y, w, h); c.drawImage(raw, x, y, w, h, x, y, w, h);
   Engine.dye(c, cur.b, cur.col, x, y, w, h);
   if (cur.b.grain) Engine.cut(c, cur.b.grain, x, y, w, h);
@@ -98,6 +121,7 @@ const finish = ok => {
   if (!cur) return; const k = cur;
   if (k.kind === 'stroke') { if (ok) { k.s.end(); compose(); if (k.all) { let b = k.all; if (k.lock) { const m = boxes.get(maskId); b = [Math.max(b[0], m[0]), Math.max(b[1], m[1]), Math.min(b[2], m[2]), Math.min(b[3], m[3])]; } stamp(b, k.op, k.erase ? 'destination-out' : k.b.blend || 'source-over'); if (!k.erase) used(prefs.col); } } wipe(X.raw); }
   if (k.kind === 'fill' && ok) { stamp(k.box, opOf() / 100, 'source-over'); used(prefs.col); }
+  if (k.kind === 'blend') endBlend(ok);
   wipe(X.live); cur = null;
 };
 const fillAt = (x, y) => { cur = { kind: 'fill', box: useMask(x, y), x0: x, y0: y, x, y }; showLive(opOf() / 100); drawFill(); };
@@ -169,7 +193,7 @@ const PALS = [['My colours', null],
   ['Sunset', '2d1b4e 5a2a6e 93317a c93f73 ea5d5d f58549 fbb24c fde08a ffd9c2 f49fb0 a9709c 45577f'], ['Autumn', '5b1f16 8c2f1b b9471f d9702a eda23c f2cd6b 9c9a3f 66702f 3e4a2a 7b5138 b98a5e e9d5b3'],
   ['Skin and hair', 'fbe3d2 f3c9ab e3aa82 c98a5f a86b43 7f4c2e 552f1d 2c1a14 1a1414 8b5a2b d9a441 b5482a'], ['Berries', '3b0d2b 6d1540 a01c56 d1386f ee6f94 f8b1c0 fbe1e4 8e4585 5c2a7a 3c2a64 73936b c5d6a3'],
   ['Jewels', '7d0a2e c2185b e65100 f9a825 1b7f3b 00796b 006d9c 1a3fa0 4527a0 7b1fa2 3a2a3f c0a060'], ['Greys', '000000 212121 3d3d3d 5a5a5a 777777 949494 b0b0b0 cbcbcb e2e2e2 f4f4f4 ffffff 6b625c']];
-const swatch = (c, on) => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; if (on) b.className = 'on'; b.onclick = () => { setCol(c); if (tool === 'erase' || tool === 'pick' || tool === 'move') setTool('brush'); }; return b; };
+const swatch = (c, on) => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; if (on) b.className = 'on'; b.onclick = () => { setCol(c); if (tool !== 'brush' && tool !== 'fill') setTool('brush'); }; return b; };
 const colours = () => {
   const [n, l] = PALS[prefs.pal] || PALS[1], list = l ? l.split(' ').map(c => '#' + c) : prefs.mine; $('palName').textContent = !l && !list.length ? 'My colours: tap + to keep one' : n;
   $('sw').replaceChildren(...list.map(c => swatch(c, c === prefs.col))); $('recent').replaceChildren(...prefs.recent.map(c => swatch(c)));
@@ -190,15 +214,17 @@ const panel = () => {
   document.querySelectorAll('[data-tool]').forEach(b => { const on = b.dataset.tool === tool; b.classList.toggle('on', on); b.ariaPressed = on; });
   document.querySelectorAll('[data-brush]').forEach(b => { const on = b.dataset.brush === prefs.brush; b.classList.toggle('on', on); b.ariaPressed = on; });
   document.querySelectorAll('[data-fill]').forEach(b => { const on = b.dataset.fill === prefs.fill; b.classList.toggle('on', on); b.ariaPressed = on; });
-  $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('otherBox').hidden = tool === 'brush' || tool === 'fill';
+  $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('mixBox').hidden = tool !== 'blend'; $('otherBox').hidden = ['brush', 'fill', 'blend'].includes(tool);
+  document.querySelectorAll('[data-mix]').forEach(b => { const on = b.dataset.mix === prefs.blend; b.classList.toggle('on', on); b.ariaPressed = on; }); $('mixTip').textContent = brushOf(prefs.blend).tip;
   $('otherBox').textContent = { erase: 'Rubs out colour. The lines always stay.', pick: 'Tap a colour on your drawing to use it again.', move: 'Drag to move the page. Pinch to zoom.' }[tool] || '';
   $('second').hidden = prefs.fill === 'flat'; $('fillTip').textContent = { flat: 'Tap a shape to fill it.', linear: 'Tap a shape, or drag across it to set the direction.', radial: 'Tap where the glow starts, or drag to set how far it spreads.' }[prefs.fill];
-  const z = sizeOf(); $('size').disabled = !['brush', 'erase'].includes(tool); $('op').disabled = !['brush', 'erase', 'fill'].includes(tool);
+  const z = sizeOf(); $('size').disabled = !['brush', 'blend', 'erase'].includes(tool); $('op').disabled = !['brush', 'blend', 'erase', 'fill'].includes(tool);
   if (z) { $('size').value = fromSize(z); $('sizeOut').textContent = z; } $('op').value = opOf(); $('opOut').textContent = opOf() + '%';
   $('lock').classList.toggle('on', prefs.lock); $('lock').ariaPressed = prefs.lock; $('shackle').setAttribute('d', prefs.lock ? 'M8 11V8a4 4 0 018 0v3' : 'M8 11V7a4 4 0 017.5-2');
 };
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 document.querySelectorAll('[data-fill]').forEach(b => b.onclick = () => { prefs.fill = b.dataset.fill; savePrefs(); panel(); });
+for (const b of BLENDERS) { const n = document.createElement('button'); n.className = 'pill'; n.dataset.mix = b.id; n.textContent = b.name; n.onclick = () => { prefs.blend = b.id; savePrefs(); panel(); }; $('mixKinds').append(n); }
 $('size').oninput = e => { prefs.sizes[key()] = toSize(+e.target.value); $('sizeOut').textContent = sizeOf(); savePrefs(); };
 $('op').oninput = e => { prefs.ops[key()] = +e.target.value; $('opOut').textContent = opOf() + '%'; savePrefs(); };
 let brushesDrawn = false;
