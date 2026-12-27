@@ -137,9 +137,10 @@ const pickAt = (x, y) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const
 
 /* ---------- view and pointers ---------- */
 const v = { x: 0, y: 0, s: .3 }, desk = $('desk');
+let mine = false; // true once she has zoomed or moved the page: from then on only the Fit button may reset it
 const place = () => { $('sheet').style.transform = `translate(${v.x}px,${v.y}px) scale(${v.s})`; };
-const fit = () => { const w = desk.clientWidth, h = desk.clientHeight; if (!w) return; v.s = Math.min((w - 24) / W, (h - 24) / H); v.x = (w - W * v.s) / 2; v.y = (h - H * v.s) / 2; place(); };
-const zoomAt = (cx, cy, k) => { const s = clamp(v.s * k, .08, 6); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; place(); };
+const fit = () => { const w = desk.clientWidth, h = desk.clientHeight; if (!w) return; mine = false; v.s = Math.min((w - 24) / W, (h - 24) / H); v.x = (w - W * v.s) / 2; v.y = (h - H * v.s) / 2; place(); };
+const zoomAt = (cx, cy, k) => { mine = true; const s = clamp(v.s * k, .08, 6); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; place(); };
 const loc = e => { const r = desk.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 const page = e => { const [x, y] = loc(e); return [(x - v.x) / v.s, (y - v.y) / v.s]; };
 const lean = e => { let a = e.altitudeAngle; if (a == null) { const x = Math.tan((e.tiltX || 0) * Math.PI / 180), y = Math.tan((e.tiltY || 0) * Math.PI / 180); a = Math.atan(1 / Math.max(1e-6, Math.hypot(x, y))); } return e.pointerType === 'pen' ? clamp((.95 - a) / .6, 0, 1) : 0; };
@@ -162,7 +163,7 @@ desk.addEventListener('pointerdown', e => {
   start(e);
 });
 desk.addEventListener('pointermove', e => {
-  if (pan && pan[0] === e.pointerId) { const [x, y] = loc(e); v.x += x - pan[1]; v.y += y - pan[2]; pan[1] = x; pan[2] = y; return place(); }
+  if (pan && pan[0] === e.pointerId) { const [x, y] = loc(e); mine = true; v.x += x - pan[1]; v.y += y - pan[2]; pan[1] = x; pan[2] = y; return place(); }
   if (touches.has(e.pointerId)) { const q = loc(e), o = touches.get(e.pointerId); if (tap && Math.hypot(q[0] - o[0], q[1] - o[1]) > 6) tap.moved = true; touches.set(e.pointerId, q); if (drawing !== e.pointerId) return gesture(); }
   if (drawing !== e.pointerId || !cur) return;
   if (cur.kind === 'fill') { [cur.x, cur.y] = page(e); if (prefs.fill !== 'flat') drawFill(); return; }
@@ -170,7 +171,7 @@ desk.addEventListener('pointermove', e => {
 });
 const gesture = () => {
   const p = [...touches.values()]; if (p.length < 2 && tool !== 'move') return; const a = p[0], b = p[1] || a, m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1]), p.length];
-  if (g0 && g0[3] === m[3]) { v.x += m[0] - g0[0]; v.y += m[1] - g0[1]; place(); if (g0[2] > 20 && m[2] > 20) zoomAt(m[0], m[1], m[2] / g0[2]); } g0 = m;
+  if (g0 && g0[3] === m[3]) { mine = true; v.x += m[0] - g0[0]; v.y += m[1] - g0[1]; place(); if (g0[2] > 20 && m[2] > 20) zoomAt(m[0], m[1], m[2] / g0[2]); } g0 = m;
 };
 const up = (e, ok) => {
   if (pan && pan[0] === e.pointerId) pan = null;
@@ -184,7 +185,15 @@ document.addEventListener('gesturestart', e => e.preventDefault());
 desk.addEventListener('wheel', e => { e.preventDefault(); if (e.ctrlKey || !e.shiftKey) zoomAt(...loc(e), Math.exp(-e.deltaY * .0016)); }, { passive: false });
 addEventListener('keydown', e => { if ($('studio').hidden) return; if (e.key === ' ' && e.target === document.body) { space = true; e.preventDefault(); } if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); } });
 addEventListener('keyup', e => { if (e.key === ' ') space = false; });
-new ResizeObserver(() => { if (!$('studio').hidden) fit(); }).observe(desk);
+// When the space around the page changes, a page she has placed stays exactly where it is on screen. Turning the iPad keeps the same spot in the middle.
+let was = null;
+const settle = () => {
+  if ($('studio').hidden) { was = null; return; }
+  const r = desk.getBoundingClientRect(), now = { x: r.left, y: r.top, w: r.width, h: r.height, win: innerWidth + 'x' + innerHeight };
+  if (!mine || !was) fit(); else { if (was.win === now.win) { v.x += was.x - now.x; v.y += was.y - now.y; } else { v.x += (now.w - was.w) / 2; v.y += (now.h - was.h) / 2; } place(); }
+  was = now;
+};
+new ResizeObserver(settle).observe(desk);
 
 /* ---------- colours ---------- */
 const PALS = [['My colours', null],
@@ -239,7 +248,7 @@ $('undo').onclick = doUndo; $('redo').onclick = doRedo; $('fit').onclick = fit;
 $('lock').onclick = () => { prefs.lock = !prefs.lock; savePrefs(); panel(); toast(prefs.lock ? 'Colour stays in the shape you start in' : 'Colour goes anywhere'); };
 $('full').onclick = () => { const f = $('studio').classList.toggle('full'); $('full').classList.toggle('on', f); $('full').ariaLabel = f ? 'Show tools' : 'Hide tools'; };
 $('more').onclick = () => { $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
-$('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); };
+$('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); settle(); };
 $('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } remember(0, 0, W, H); wipe(X.paint); changed(); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
 
 const blob = (c, type = 'image/png', q) => new Promise(ok => c.toBlob(ok, type, q));
