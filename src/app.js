@@ -10,7 +10,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 let toastT; const toast = (m, ms = 2600) => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms); };
 
 /* ---------- storage: drawings in IndexedDB, settings in localStorage ---------- */
-const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, shelf: 'all', vivid: 88, tab: 'wheel', fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
+const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, recent: [], sizes: {}, ops: {}, lock: true, shelf: 'all', vivid: 88, fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem('scribble', JSON.stringify(prefs)); } catch {} };
 
 /* ---------- canvases ---------- */
@@ -113,7 +113,7 @@ const stamp = (b, op, mode) => { const [x, y, w, h] = rect(b); if (w <= 0 || h <
 const finish = ok => {
   if (!cur) return; const k = cur;
   if (k.kind === 'stroke') { if (ok) { k.s.end(); compose(); if (k.all) { let b = k.all; if (k.lock) { const m = boxes.get(maskId); b = [Math.max(b[0], m[0]), Math.max(b[1], m[1]), Math.min(b[2], m[2]), Math.min(b[3], m[3])]; } stamp(b, k.op, k.erase ? 'destination-out' : k.b.blend || 'source-over'); if (!k.erase) used(prefs.col); } } wipe(X.raw); }
-  if (k.kind === 'fill' && ok) { stamp(k.box, opOf() / 100, 'source-over'); used(prefs.col); }
+  if (k.kind === 'fill' && ok) { stamp(k.box, opOf() / 100, 'source-over'); if (prefs.fill !== 'flat') used(prefs.col2); used(prefs.col); }
   if (k.kind === 'blend') endBlend(ok);
   wipe(X.live); cur = null;
 };
@@ -142,7 +142,7 @@ let drawing = null, touches = new Map(), g0 = null, tap = null, penAt = -1e9, pa
 
 const start = e => { const [x, y] = page(e); drawing = e.pointerId; if (tool === 'fill') { if (x >= 0 && y >= 0 && x < W && y < H) fillAt(x, y); } else if (tool === 'pick') cur = null; else begin(x, y, press(e), lean(e)); };
 desk.addEventListener('pointerdown', e => {
-  e.preventDefault(); if (!$('picker').hidden) { $('picker').hidden = true; return; } // first tap outside only closes the chooser
+  e.preventDefault(); if (!$('picker').hidden) { closePicker(); return; } // first tap outside only closes the chooser
   $('menu').hidden = true; try { desk.setPointerCapture(e.pointerId); } catch {}
   if (e.pointerType === 'touch') {
     if (drawing != null && !touches.has(drawing) || performance.now() - penAt < 350) return; // palm while the Pencil is working
@@ -190,7 +190,7 @@ const settle = () => {
 new ResizeObserver(settle).observe(desk);
 
 /* ---------- colours ---------- */
-const PALS = [['My colours', null],
+const PALS = [['Recently used', null], // filled in from prefs.recent
   ['Bright', 'e03131 f76707 ffd43b 40c057 12b886 15aabf 228be6 4c6ef5 7950f2 be4bdb d6336c 5f3a1e'], ['Pastel', 'ffb3ba ffcfb3 fff1b0 d3f2b8 b5ead7 b3e5fc b8c9ff d4bfff f7c1ea f5d6c6 e3e8ee c9b8a8'],
   ['Meadow', '2f5d2b 5c8a3a 97b84c d4d86a f2c14e e9843f d9486e a63d7a 6f4e9b 5b86c9 8fc7e0 7a5230'], ['Ocean', '03204c 0b3c6f 13639e 1e8fc6 54b9dd 9fdbe8 dff3ee 2a9d8f 8ad1b2 f2d7a0 f4a27a e4572e'],
   ['Sunset', '2d1b4e 5a2a6e 93317a c93f73 ea5d5d f58549 fbb24c fde08a ffd9c2 f49fb0 a9709c 45577f'], ['Autumn', '5b1f16 8c2f1b b9471f d9702a eda23c f2cd6b 9c9a3f 66702f 3e4a2a 7b5138 b98a5e e9d5b3'],
@@ -206,16 +206,19 @@ const PALS = [['My colours', null],
   ['Spring flowers', 'f7b2c4 ee7ba0 d94f86 fbe38e f6c445 c9a7eb 9a77d1 a8d5f2 6fb1e0 cfe8a9 8fc46b 5a9a48'], ['Fruit', 'c2182b f04a45 ff7f50 ffa62b ffd23f c5d93a 7fb03a 3f7d2c 6a2c70 a13670 f8a5b0 fbe9c6'],
   ['Winter', '12263a 24476b 3f6f9a 6b9bc3 9cc1dc c9dfec eef5f9 b8c4cc 7f8f9a 8c2f39 2f5d50 d9b65d'], ['Vintage', '6b4e3d 9c6b50 c78d6b e0b896 f0ddc0 a3a380 7c8b6f 56725f 5e8080 8aa8a6 c26a5a 8f4a4c'],
   ['Desert', '7a2e1d a8452a cf6b3f e39661 f0c08d f8e2bd c7a77b 9a7b55 6f8f7a 9fb8a0 5a7f9a 8a5a78'], ['Forest', '14231a 22392a 35553d 4e7352 71936b 9bb48b c9d4b0 5a4630 7e6345 a78c66 b5472f e0a54a']];
-const swatch = (c, on) => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; if (on) b.className = 'on'; b.onclick = () => { setCol(c); if (tool !== 'brush' && tool !== 'fill') setTool('brush'); }; return b; };
+// My colours was removed. Anything kept there joins the recent colours once, so it is not lost.
+const RECENT = 12; if (prefs.mine) { prefs.recent = [...new Set([...prefs.recent, ...prefs.mine])].slice(0, RECENT); delete prefs.mine; savePrefs(); }
+const coloursOf = i => PALS[i][1] ? PALS[i][1].split(' ').map(c => '#' + c) : prefs.recent;
+const swatch = (c, on) => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; if (on) b.className = 'on'; b.onclick = () => choose(c); return b; };
+const gaps = n => Array.from({ length: Math.max(0, n) }, () => document.createElement('i')); // empty places, so the palette never changes size
 const colours = () => {
-  const [n, l] = PALS[prefs.pal] || PALS[1], list = l ? l.split(' ').map(c => '#' + c) : prefs.mine; $('palName').textContent = !l && !list.length ? 'My colours: tap + to keep one' : n;
-  $('sw').replaceChildren(...list.map(c => swatch(c, c === prefs.col))); $('recent').replaceChildren(...prefs.recent.map(c => swatch(c)));
+  if (!PALS[prefs.pal]) prefs.pal = 1; const list = coloursOf(prefs.pal), now = prefs[$('picker').hidden ? 'col' : target]; $('palName').firstChild.textContent = PALS[prefs.pal][0];
+  $('sw').replaceChildren(...list.map(c => swatch(c, c === now)), ...gaps(RECENT - list.length));
   $('chip').style.setProperty('--c', prefs.col); $('chip2').style.setProperty('--c', prefs.col2); $('custom').value = prefs[target]; drawFills(); if (!$('picker').hidden) drawWheel();
 };
 const setCol = c => { prefs.col = c.toLowerCase(); savePrefs(); colours(); };
-const used = c => { if (prefs.recent[0] === c) return; prefs.recent = [c, ...prefs.recent.filter(q => q !== c)].slice(0, 9); savePrefs(); colours(); };
-const flip = d => { prefs.pal = (prefs.pal + d + PALS.length) % PALS.length; savePrefs(); colours(); };
-$('palPrev').onclick = () => flip(-1); $('palNext').onclick = () => flip(1);
+// A colour she already has stays where it is. Only a new one goes in at the front, pushing the oldest out.
+const used = c => { if (prefs.recent.includes(c)) return; prefs.recent = [c, ...prefs.recent].slice(0, RECENT); savePrefs(); colours(); };
 
 /* ---------- colour wheel: pale in the middle, dark at the rim, with a slider from muted to bright ---------- */
 let target = 'col'; // which colour the chooser is changing: the main one, or the one a fill fades to
@@ -236,16 +239,19 @@ wheel.addEventListener('pointerdown', e => { e.preventDefault(); turning = e.poi
 wheel.addEventListener('pointermove', e => { if (turning === e.pointerId) wheelAt(e); });
 for (const t of ['pointerup', 'pointercancel']) wheel.addEventListener(t, () => turning = null);
 wheel.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
-const tabs = () => { document.querySelectorAll('[data-tab]').forEach(b => { const on = b.dataset.tab === prefs.tab; b.classList.toggle('on', on); b.ariaPressed = on; }); $('tabWheel').hidden = prefs.tab !== 'wheel'; $('all').hidden = prefs.tab !== 'all'; };
-document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { prefs.tab = b.dataset.tab; savePrefs(); tabs(); });
-const chooser = t => { if (!$('picker').hidden && target === t) { $('picker').hidden = true; return; } target = t; $('picker').hidden = false; $('menu').hidden = true; $('vivid').value = prefs.vivid; tabs(); colours(); };
-$('chip').onclick = () => chooser('col'); $('chip2').onclick = () => chooser('col2'); $('pickClose').onclick = () => $('picker').hidden = true;
+const palettes = () => $('all').replaceChildren(...PALS.map(([n], i) => { // each palette is one button: choosing it puts it beside the tools
+  const b = document.createElement('button'), h = document.createElement('b'), d = document.createElement('span'), l = coloursOf(i); h.textContent = n; d.append(...l.map(c => { const q = document.createElement('i'); q.style.background = c; return q; }), ...gaps(RECENT - l.length));
+  b.append(h, d); b.classList.toggle('on', i === prefs.pal); b.ariaPressed = i === prefs.pal; b.onclick = () => { prefs.pal = i; savePrefs(); closePicker(); }; return b; }));
+let tab = 'wheel';
+const tabs = t => { tab = t; document.querySelectorAll('[data-tab]').forEach(b => { const on = b.dataset.tab === t; b.classList.toggle('on', on); b.ariaPressed = on; }); $('tabWheel').hidden = t !== 'wheel'; $('all').hidden = t !== 'all'; if (t === 'all') { palettes(); $('all').scrollTop = 0; } };
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => tabs(b.dataset.tab));
+const closePicker = () => { if ($('picker').hidden) return; $('picker').hidden = true; target = 'col'; colours(); };
+const chooser = (to, t) => { if (!$('picker').hidden && target === to && tab === t) return closePicker(); target = to; $('picker').hidden = false; $('menu').hidden = true; $('vivid').value = prefs.vivid; document.querySelector('[data-tab=all]').hidden = to === 'col2'; tabs(t); colours(); };
+$('chip').onclick = () => chooser('col', 'wheel'); $('palName').onclick = () => chooser('col', 'all'); $('chip2').onclick = () => chooser('col2', 'wheel'); $('pickClose').onclick = closePicker;
 $('vivid').oninput = e => { prefs.vivid = +e.target.value; savePrefs(); drawWheel(); }; $('custom').oninput = e => choose(e.target.value);
 const dot = c => { const b = document.createElement('button'); b.style.background = c; b.ariaLabel = 'Colour ' + c; b.onclick = () => choose(c); return b; };
 for (let i = 0; i <= 10; i++) $('greys').append(dot(hex(0, 0, 100 - i * 10)));
-PALS.forEach(([n, l]) => { if (!l) return; const h = document.createElement('h4'), d = document.createElement('div'); h.textContent = n; d.append(...l.split(' ').map(c => dot('#' + c))); $('all').append(h, d); });
 $('swap').onclick = () => { [prefs.col, prefs.col2] = [prefs.col2, prefs.col]; savePrefs(); colours(); };
-$('keep').onclick = () => { if (prefs.mine.includes(prefs.col)) { if (prefs.pal === 0) { prefs.mine = prefs.mine.filter(c => c !== prefs.col); toast('Removed from My colours'); } else toast('Already in My colours'); } else { prefs.mine = [prefs.col, ...prefs.mine].slice(0, 18); toast('Kept in My colours'); } savePrefs(); colours(); };
 
 /* ---------- tools panel ---------- */
 const setTool = t => { finish(false); tool = t; panel(); };
@@ -285,7 +291,7 @@ const menu = () => { $('mFinger').lastElementChild.textContent = prefs.finger ==
 $('undo').onclick = doUndo; $('redo').onclick = doRedo; $('fit').onclick = fit;
 $('lock').onclick = () => { prefs.lock = !prefs.lock; savePrefs(); panel(); toast(prefs.lock ? 'Colour stays in the shape you start in' : 'Colour goes anywhere'); };
 $('full').onclick = () => { const f = $('studio').classList.toggle('full'); $('full').classList.toggle('on', f); $('full').ariaLabel = f ? 'Show tools' : 'Hide tools'; };
-$('more').onclick = () => { $('picker').hidden = true; $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
+$('more').onclick = () => { closePicker(); $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
 $('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); settle(); };
 $('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } remember(0, 0, W, H); wipe(X.paint); changed(); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
 
@@ -319,7 +325,7 @@ const open = async (a, prep) => {
 const fresh = (title, draw) => open({ id: uid(), title }, async () => { const c = mk(W, H); Pages.render(c, draw); toLines(c); });
 const image = async b => { const i = new Image(), u = URL.createObjectURL(b); try { i.src = u; await i.decode(); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
 const resume = async id => { const a = await Art.get(id); if (!a) return; await open(a, async () => { X.lines.drawImage(await image(a.line), 0, 0); X.paint.drawImage(await image(a.paint), 0, 0); }).catch(() => { toast('That drawing could not be opened.'); }); };
-$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = $('picker').hidden = true; art = null; shelves.back(); };
+$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); art = null; shelves.back(); };
 const startPage = async id => { const p = await MyPages.get(id); if (p) await open({ id: uid(), title: p.title }, async () => { X.lines.drawImage(await image(p.line), 0, 0); }).catch(() => toast('That page could not be opened.')); };
 const importFile = async f => {
   const im = await image(f); setup(); wipe(X.lines); wipe(X.paint);

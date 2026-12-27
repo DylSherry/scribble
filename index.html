@@ -120,15 +120,15 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
 #wheel{display:block;width:100%;max-width:344px;margin:8px auto 4px;aspect-ratio:1;touch-action:none;cursor:crosshair}
 #greys{display:grid;grid-template-columns:repeat(11,1fr);gap:4px;margin:4px 0 8px}#greys button{height:34px;border-radius:7px;box-shadow:inset 0 0 0 1px #0003}
 #all{height:min(452px,58vh);overflow-y:auto;-webkit-overflow-scrolling:touch;margin-top:8px;touch-action:pan-y}
-#all h4{margin:10px 0 6px;font-size:14px;color:var(--soft);font-weight:600}#all div{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}#all button{height:36px;border-radius:9px;box-shadow:inset 0 0 0 1px #0002}
+#all button{display:block;width:100%;padding:9px 10px 10px;border-radius:14px;text-align:left;background:#f6f3f4;margin-bottom:8px;border:3px solid transparent}#all button.on{background:var(--tint);border-color:var(--rasp)}
+#all b{display:block;font-size:14px;margin-bottom:6px;font-weight:600}#all span{display:grid;grid-template-columns:repeat(12,1fr);gap:4px}#all i{height:30px;border-radius:6px;box-shadow:inset 0 0 0 1px #0002}
+#sw i,#all i:not([style]){background:#faf8f9;box-shadow:none;border:1.5px dashed #d9ccd2}
 #exact{position:relative;overflow:hidden}#exact input{position:absolute;inset:0;width:100%;height:100%;opacity:.001;padding:0;border:0}
 .x{width:44px;height:44px;display:grid;place-items:center;border-radius:12px;color:#7d1239}
 .now button:not(.chip){width:44px;height:44px;display:grid;place-items:center;border-radius:12px;color:#7d1239}
-#palName{flex:1;text-align:center;font-weight:600;font-size:15px;line-height:1.15}
-#sw,#recent{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-top:9px}
-#recent{grid-template-columns:repeat(9,1fr);gap:6px}
-#sw button{aspect-ratio:1.12;border-radius:10px;box-shadow:inset 0 0 0 1px #0002}
-#recent button{aspect-ratio:1;border-radius:50%;box-shadow:inset 0 0 0 1px #0002}
+.now #palName{flex:1;width:auto;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 10px 0 14px;background:var(--tint);font-weight:600;font-size:15px;line-height:1.15;text-align:left}
+#sw{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-top:9px}
+#sw button,#sw i{aspect-ratio:1.12;border-radius:10px;box-shadow:inset 0 0 0 1px #0002}
 #sw button.on{outline:3px solid var(--ink);outline-offset:2px}
 .opts{flex:1;overflow-y:auto;border-top:1.5px solid var(--rule);-webkit-overflow-scrolling:touch;padding:0 10px 14px;touch-action:pan-y}
 .opts h3{font-size:14px;margin:0;padding:10px 4px 6px;color:var(--soft);font-weight:600}
@@ -152,13 +152,13 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
  .opts{grid-area:b;overflow-x:auto;overflow-y:hidden;display:flex;gap:12px;padding:0 12px;touch-action:pan-x}
  .opts h3{padding:7px 2px 5px}.opts>div{flex:none}.bl{display:flex}.bl button{width:112px;height:76px;flex:none}
  .opts>p{flex:0 1 340px;min-width:190px;margin:32px 0 0;line-height:1.3}#otherBox p{margin:4px 2px}#second{margin:32px 0 0;padding:0;align-self:start;height:76px}
- #sw{grid-template-columns:repeat(6,1fr)}#sw button{aspect-ratio:auto;height:38px}#recent{display:flex}#recent button{width:32px;flex:none}
+ #sw{grid-template-columns:repeat(6,1fr)}#sw button,#sw i{aspect-ratio:auto;height:54px}
 }
 @media (max-width:600px){
  #picker,#studio.left #picker{right:8px;bottom:calc(env(safe-area-inset-bottom) + 8px)}
  #side{grid-template:"t" 56px "s" 46px "c" 106px "b" 120px/minmax(0,1fr)}
  #tools{padding:4px 8px}#tools button{padding:4px 0 2px}#sliders{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 12px}.sl{grid-template-columns:auto 1fr}.sl output{display:none}
- #colour{padding:2px 12px 6px}#sw{grid-template-columns:repeat(12,1fr);gap:4px;margin-top:6px}#sw button{border-radius:6px}#recent{display:none}
+ #colour{padding:2px 12px 6px}#sw{grid-template-columns:repeat(12,1fr);gap:4px;margin-top:6px}#sw button,#sw i{border-radius:6px;height:38px}
  #lock span,#full,#fit{display:none!important}#bar{gap:0;padding-inline:4px}#title{font-size:14px}
 }
 </style>
@@ -190,9 +190,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
     </div>
     <div class="box" id="colour">
       <div class="now"><button class="chip" id="chip" aria-label="Open the colour wheel"></button>
-        <button id="palPrev" aria-label="Previous palette"><svg class="i"><path d="M15 6l-6 6 6 6"/></svg></button><div id="palName"></div><button id="palNext" aria-label="Next palette"><svg class="i"><path d="M9 6l6 6-6 6"/></svg></button>
-        <button id="keep" aria-label="Keep this colour in My colours"><svg class="i"><path d="M12 5v14M5 12h14"/></svg></button></div>
-      <div id="sw"></div><div id="recent"></div>
+        <button id="palName" aria-haspopup="dialog"><span></span><svg class="i"><path d="M6 9l6 6 6-6"/></svg></button></div>
+      <div id="sw"></div>
     </div>
     <div class="opts" id="brushBox"></div>
     <div class="opts" id="fillBox" hidden><div><h3>Fills</h3><div class="bl" id="fillKinds"></div></div>
