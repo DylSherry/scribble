@@ -30,7 +30,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 <body>
 
 <style>
-#home{height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.screen{height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .cover{background:var(--rasp);color:#fff;padding:calc(env(safe-area-inset-top) + 36px) 28px 0;overflow:hidden}
 .cover>div,.shelf{max-width:1240px;margin:auto}
 .cover h1{font-size:clamp(36px,6vw,52px);line-height:1.05;margin:0 0 6px;font-weight:700}
@@ -47,21 +47,46 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .pill{min-height:44px;padding:0 16px;border-radius:22px;background:var(--tint);color:#7d1239;font-weight:600;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .pill.on,.pill.go{background:var(--rasp);color:#fff}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.foot{padding-bottom:calc(env(safe-area-inset-bottom) + 40px)}
+.foot{padding-bottom:calc(env(safe-area-inset-bottom) + 150px)}
+.slim{padding-bottom:24px}#shelfTabs{margin-bottom:20px}
+.head{display:flex;align-items:center;gap:8px;min-height:44px;margin-bottom:14px}.head h2{margin:0!important;overflow-wrap:anywhere}.head span{flex:1}.head button{flex:none}
+.card>button:first-child{overflow-wrap:anywhere}
+.dots{position:absolute;top:6px;right:6px;width:44px;height:44px;border-radius:50%;background:#ffffffe6;color:#7d1239;display:grid;place-items:center;box-shadow:0 1px 5px #0003}
+.tick{position:absolute;top:8px;left:8px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#ffffffe6;box-shadow:0 1px 5px #0003;color:transparent;pointer-events:none;border:2px solid var(--rasp)}
+.picked .tick{background:var(--rasp);color:#fff}.picked>button[aria-pressed] img{outline:4px solid var(--rasp);outline-offset:-2px}
+.mosaic{display:grid;grid-template:1fr 1fr/1fr 1fr;gap:6px;aspect-ratio:3/4;padding:8px;border-radius:14px;background:var(--tint);margin-bottom:6px;color:var(--rasp)}
+.mosaic img{margin:0;border-radius:6px;height:100%;aspect-ratio:auto}.mosaic>svg{grid-area:1/1/3/3;place-self:center;width:64px;height:64px;stroke-width:1.4}
+#tabs{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 12px);z-index:3;display:flex;gap:6px;padding:6px;border-radius:34px;background:#fff;box-shadow:0 4px 22px #0004}
+#tabs button{display:flex;align-items:center;justify-content:center;gap:8px;height:52px;min-width:130px;padding:0 20px;border-radius:28px;font-weight:600;color:#7d1239}#tabs button.on{background:var(--rasp);color:#fff}
+#pickBar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 88px);z-index:3;display:flex;align-items:center;gap:18px;padding:8px 8px 8px 22px;border-radius:30px;background:var(--ink);color:#fff;white-space:nowrap;font-weight:600}
+#sheetBox{position:fixed;inset:0;z-index:8;background:#2a1a2280;display:grid;place-items:center;padding:16px 16px 22vh}
+#sheetPanel{background:#fff;border-radius:20px;width:min(380px,100%);max-height:100%;overflow-y:auto;padding:12px 14px 16px 20px}#sheetPanel h2{font-size:20px;line-height:1.2}
+.act{display:block;width:100%;min-height:50px;padding:0 14px;border-radius:12px;text-align:left;font-weight:600;background:#f6f3f4;margin-top:8px;overflow-wrap:anywhere}.act.bad{color:#b3161b}.act.new{background:var(--tint);color:#7d1239}
+#sheetBody form{display:flex;gap:8px}.name{flex:1;height:46px;border:2px solid #b9a9b1;border-radius:12px;padding:0 12px;-webkit-user-select:text;user-select:text;background:#fff}
 .shelf p{margin:0 0 12px;color:var(--soft);max-width:62ch}
+nav:not([hidden])~#toast{bottom:calc(env(safe-area-inset-bottom) + 156px)}
+@media (max-width:600px){.grid{grid-template-columns:1fr 1fr;gap:14px}.shelf{padding-inline:18px}}
 </style>
-<main id="home">
+<main id="home" class="screen">
   <header class="cover"><div><h1>Scribble</h1><p>Pick a page and start colouring.</p><svg id="pencils" viewBox="0 0 1200 190" preserveAspectRatio="xMidYMin slice" aria-hidden="true"></svg></div></header>
   <section class="shelf" id="install" hidden><h2>Add this to your Home Screen first</h2><p>Tap Share, then Add to Home Screen, and colour in the app from there. Drawings made here in Safari will not show up in it.</p></section>
-  <section class="shelf" id="mineBox" hidden><h2>Your drawings</h2><div class="grid" id="mine"></div></section>
   <section class="shelf"><h2>Make a new page</h2><div class="row">
     <button class="pill go" data-make="mandala">New mandala</button><button class="pill go" data-make="garden">New garden</button><button class="pill go" data-make="quilt">New quilt</button>
     <button class="pill" id="blank">Blank paper</button>
-    <label class="pill" for="importFile">Add your own page<input type="file" id="importFile" accept="image/*"></label></div></section>
-  <section class="shelf"><h2>Pages</h2><div class="grid" id="pages"></div></section>
+    <label class="pill" for="importFile">Add your own page<input type="file" id="importFile" accept="image/*" multiple></label></div></section>
+  <section class="shelf"><div class="head"><button class="x" id="folderBack" aria-label="Back to all pages" hidden><svg class="i"><path d="M15 5l-7 7 7 7"/></svg></button><h2 id="pagesTitle">Pages</h2><button class="x" id="folderMenu" aria-label="Folder options" hidden><svg class="i"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></svg></button><span></span><button class="pill" id="newFolder">New folder</button><button class="pill" id="select">Select</button></div>
+    <div class="grid" id="pages"></div><p id="pagesEmpty" hidden>This folder is empty. Go back to Pages, tap Select, and move some pictures here.</p></section>
   <section class="shelf"><h2>Backup</h2><p id="storeNote">Drawings are kept on this device only. Save a backup now and then in case the app is ever deleted.</p><div class="row"><button class="pill" id="backup">Save a backup</button><label class="pill" for="restoreFile">Restore a backup<input type="file" id="restoreFile" accept=".json,application/json"></label></div></section>
   <section class="shelf foot"><h2>About</h2><p>Version <span id="version"></span>. <span id="updateNote" role="status"></span></p><div class="row"><button class="pill" id="update">Check for updates</button><button class="pill" id="shareApp">Share this app</button></div></section>
 </main>
+<main id="library" class="screen" hidden>
+  <header class="cover slim"><div><h1>Library</h1><p>Everything you have started, newest first.</p></div></header>
+  <section class="shelf foot"><div class="row" id="shelfTabs"><button class="pill" data-shelf="all">All</button><button class="pill" data-shelf="going">In progress</button><button class="pill" data-shelf="done">Finished</button></div>
+    <div class="grid" id="mine"></div><p id="mineEmpty" hidden></p></section>
+</main>
+<div id="pickBar" hidden><span id="pickCount"></span><button class="pill go" id="pickMove">Move to folder</button></div>
+<nav id="tabs"><button data-go="home"><svg class="i"><path d="M4 11l8-7 8 7v8a1 1 0 01-1 1h-4v-6H9v6H5a1 1 0 01-1-1z"/></svg>Home</button><button data-go="library"><svg class="i"><rect x="4" y="4" width="7" height="16" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>Library</button></nav>
+<div id="sheetBox" hidden><div id="sheetPanel" role="dialog" aria-labelledby="sheetTitle"><div class="head"><h2 id="sheetTitle"></h2><span></span><button class="x" id="sheetClose" aria-label="Close"><svg class="i"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div id="sheetBody"></div></div></div>
 
 <style>
 #studio{position:fixed;inset:0;display:grid;grid-template:"bar bar" auto "desk side" minmax(0,1fr)/minmax(0,1fr) 304px;background:var(--desk);overscroll-behavior:none}

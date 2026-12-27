@@ -1,5 +1,7 @@
 import { PAGE_W, PAGE_H, Pages } from './pages.js';
 import { BRUSHES, ERASER, Engine } from './brushes.js';
+import { Art, MyPages, Folders, uid } from './store.js';
+import { initLibrary } from './library.js';
 import { BLENDERS, Blend } from './blend.js';
 import { VERSION, findUpdate, installUpdate, shareApp, appUrl, inIosBrowser, startPwa } from './pwa';
 
@@ -8,16 +10,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 let toastT; const toast = (m, ms = 2600) => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms); };
 
 /* ---------- storage: drawings in IndexedDB, settings in localStorage ---------- */
-const mem = new Map(); let durable = true;
-const db = new Promise(ok => { try { const r = indexedDB.open('scribble', 1); r.onupgradeneeded = () => r.result.createObjectStore('art', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); } catch { ok(null); } });
-const store = async (mode, fn) => { const d = await db; if (!d) { durable = false; return null; } return new Promise((ok, no) => { const t = d.transaction('art', mode), r = fn(t.objectStore('art')); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); }); };
-const Art = {
-  all: async () => ((await store('readonly', s => s.getAll())) || [...mem.values()]).sort((a, b) => b.updated - a.updated),
-  get: async id => (await store('readonly', s => s.get(id))) || mem.get(id),
-  put: async a => { if (!(await db)) { durable = false; mem.set(a.id, a); } else await store('readwrite', s => s.put(a)); },
-  del: async id => { mem.delete(id); await store('readwrite', s => s.delete(id)); }
-};
-const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, vivid: 88, tab: 'wheel', fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
+const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, mine: [], recent: [], sizes: {}, ops: {}, lock: true, shelf: 'all', vivid: 88, tab: 'wheel', fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem('scribble', JSON.stringify(prefs)); } catch {} };
 
 /* ---------- canvases ---------- */
@@ -318,52 +311,50 @@ const save = () => saving = saving.then(async () => {
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); }); addEventListener('pagehide', save);
 
 /* ---------- opening a drawing ---------- */
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const open = async (a, prep) => {
   toast('Opening ' + a.title, 9000); await new Promise(r => setTimeout(r, 40)); setup(); art = a; undo = []; redo = []; dirty = false; lab = null;
   [X.paint, X.live, X.lines, X.raw].forEach(wipe); await prep(); findRegions();
-  $('home').hidden = true; $('studio').hidden = false; $('title').textContent = a.title; drawBrushes(); colours(); panel(); menu(); buttons(); fit(); $('toast').hidden = true;
+  shelves.show(null); $('studio').hidden = false; $('title').textContent = a.title; drawBrushes(); colours(); panel(); menu(); buttons(); fit(); $('toast').hidden = true;
 };
 const fresh = (title, draw) => open({ id: uid(), title }, async () => { const c = mk(W, H); Pages.render(c, draw); toLines(c); });
 const image = async b => { const i = new Image(), u = URL.createObjectURL(b); try { i.src = u; await i.decode(); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
 const resume = async id => { const a = await Art.get(id); if (!a) return; await open(a, async () => { X.lines.drawImage(await image(a.line), 0, 0); X.paint.drawImage(await image(a.paint), 0, 0); }).catch(() => { toast('That drawing could not be opened.'); }); };
-$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('home').hidden = false; $('menu').hidden = $('picker').hidden = true; art = null; shelf(); };
-$('importFile').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { const im = await image(f); await open({ id: uid(), title: (f.name.replace(/\.\w+$/, '') || 'My page').slice(0, 40) }, async () => { const c = mk(W, H), g = c.getContext('2d'), turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); toLines(c, true); }); }
-  catch { toast('That picture could not be opened. Try a PNG or JPEG.'); }
+$('back').onclick = async () => { finish(false); await save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = $('picker').hidden = true; art = null; shelves.back(); };
+const startPage = async id => { const p = await MyPages.get(id); if (p) await open({ id: uid(), title: p.title }, async () => { X.lines.drawImage(await image(p.line), 0, 0); }).catch(() => toast('That page could not be opened.')); };
+const importFile = async f => {
+  const im = await image(f); setup(); wipe(X.lines); wipe(X.paint);
+  const c = mk(W, H), g = c.getContext('2d'), turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); toLines(c, true);
+  return { title: (f.name.replace(/\.\w+$/, '') || 'My page').slice(0, 40), line: await blob(lines), thumb: flat(420, 560).toDataURL('image/jpeg', .85) };
 };
 $('blank').onclick = () => fresh('Blank paper', () => {});
 document.querySelectorAll('[data-make]').forEach(b => b.onclick = () => { const k = b.dataset.make, s = Math.random() * 1e9 | 0; fresh('My ' + k, () => Pages.makers[k](s)); });
 
 /* ---------- home ---------- */
-const card = (title, pic, go) => { const d = document.createElement('div'), b = document.createElement('button'); d.className = 'card'; b.append(pic, title); b.onclick = go; d.append(b); return d; };
-const shelf = async () => {
-  const all = await Art.all().catch(() => []); $('mineBox').hidden = !all.length; if (!durable) $('storeNote').textContent = 'This browser is not letting the app keep drawings. Save each picture before you close it.';
-  $('mine').replaceChildren(...all.map(a => { const i = new Image(); i.src = a.thumb; i.alt = ''; const d = card(a.title, i, () => resume(a.id)), r = document.createElement('div'), x = document.createElement('button'); r.className = 'acts'; x.className = 'pill'; x.textContent = 'Delete';
-    x.onclick = async () => { if (x.textContent === 'Delete') { x.textContent = 'Really delete?'; setTimeout(() => x.textContent = 'Delete', 3500); return; } await Art.del(a.id); shelf(); }; r.append(x); d.append(r); return d; }));
-};
+const shelves = initLibrary({ toast, startPage, startBuiltIn: fresh, resume, importFiles: importFile, prefs, savePrefs });
 const toURL = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); });
 const fromURL = u => { const [h, d] = u.split(','), s = atob(d), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new Blob([a], { type: /:(.*?);/.exec(h)[1] }); };
 let backupReady = null;
 $('backup').onclick = async () => {
   // Building the file can outlast the tap that Safari needs for its share sheet, so sharing is a second tap.
   if (backupReady) { const b = backupReady; backupReady = null; $('backup').textContent = 'Save a backup'; return give(b, 'scribble-backup.json'); }
-  const all = await Art.all(); if (!all.length) return toast('Nothing to back up yet');
-  $('backup').textContent = 'Preparing'; const items = []; for (const a of all) items.push({ ...a, paint: await toURL(a.paint), line: await toURL(a.line) });
-  backupReady = new Blob([JSON.stringify({ app: 'scribble', v: 1, items })], { type: 'application/json' }); $('backup').textContent = 'Ready: tap to save it';
+  const all = await Art.all(), pages = await MyPages.all(), folders = await Folders.all(); if (!all.length && !pages.length) return toast('Nothing to back up yet');
+  $('backup').textContent = 'Preparing'; const items = []; for (const a of all) items.push({ ...a, paint: await toURL(a.paint), line: await toURL(a.line) }); const mine = []; for (const p of pages) mine.push(p.line ? { ...p, line: await toURL(p.line) } : p);
+  backupReady = new Blob([JSON.stringify({ app: 'scribble', v: 2, items, pages: mine, folders })], { type: 'application/json' }); $('backup').textContent = 'Ready: tap to save it';
 };
 $('restoreFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { const j = JSON.parse(await f.text()); if (!['scribble', 'colour-tin'].includes(j.app)) throw 0; for (const a of j.items) { if (!/^data:image\/jpeg/.test(a.thumb)) throw 0; const old = await Art.get(a.id); if (!old || old.updated < a.updated) await Art.put({ id: String(a.id), title: String(a.title), updated: +a.updated, thumb: a.thumb, paint: fromURL(a.paint), line: fromURL(a.line) }); } toast('Backup restored'); shelf(); }
+  try { const j = JSON.parse(await f.text()); if (!['scribble', 'colour-tin'].includes(j.app)) throw 0; for (const a of j.items) { if (!/^data:image\/jpeg/.test(a.thumb)) throw 0; const old = await Art.get(a.id); if (!old || old.updated < a.updated) await Art.put({ id: String(a.id), title: String(a.title), updated: +a.updated, finished: !!a.finished, thumb: a.thumb, paint: fromURL(a.paint), line: fromURL(a.line) }); }
+    for (const f of j.folders || []) if (!await Folders.get(f.id)) await Folders.put({ id: String(f.id), name: String(f.name), added: +f.added });
+    for (const p of j.pages || []) { if (p.line && !/^data:image\/jpeg/.test(p.thumb)) throw 0; if (await MyPages.get(p.id)) continue; const q = { id: String(p.id), folder: p.folder ? String(p.folder) : null }; await MyPages.put(p.line ? { ...q, title: String(p.title), added: +p.added, line: fromURL(p.line), thumb: p.thumb } : q); }
+    if (!j.pages) await shelves.adopt(); // older backups had no pages of their own
+    toast('Backup restored'); shelves.refresh(); }
   catch { toast('That is not a Scribble backup.'); }
 };
 { // cover: a tin of pencils
   const cols = 'ffc93c f76707 e03131 ff8fab ffffff 9b5de5 4c6ef5 22b8cf 12b886 82c91e ffd43b fd7e14 7a3b1d f783ac 74c0fc 5f3dc4 2b8a3e ffe8a1 e8590c 1864ab'.split(' ');
   $('pencils').innerHTML = cols.map((c, i) => { const y = 12 + [26, 4, 44, 16, 58, 30, 0, 50, 22, 38][i % 10]; return `<g transform="translate(${i * 60},${y})"><path d="M30 0L55 74V200H5V74z" fill="#f1d3ae"/><path d="M30 0L38 24Q30 29 22 24z" fill="#${c}"/><path d="M5 74Q13 60 21.6 74T38.4 74T55 74V200H5z" fill="#${c}"/><path d="M21.6 74V200H38.4V74Q30 60 21.6 74z" fill="#fff" opacity=".22"/><path d="M38.4 74V200H55V74Q46 60 38.4 74z" fill="#2a1a22" opacity=".14"/></g>`; }).join('');
 }
-for (const p of Pages.list) { const c = mk(420, 560); c.setAttribute('aria-hidden', 'true'); $('pages').append(card(p.name, c, () => fresh(p.name, p.draw))); setTimeout(() => Pages.render(c, p.draw), 0); }
-shelf();
+shelves.start();
 
 /* ---------- the app itself: updates and sharing ---------- */
 startPwa(() => $('studio').hidden); // never swap versions while a drawing is open
