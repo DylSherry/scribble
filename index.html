@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scribble</title>
+<meta name="description" content="An ad-free colouring book for iPad and Apple Pencil.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Scribble">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#b81f56">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" href="./icon-192.png">
+<style>
+:root{color-scheme:light;--rasp:#b81f56;--ink:#2a1a22;--soft:#6d5963;--panel:#fff;--desk:#d9d5d6;--rule:#e6dfe2;--sun:#ffc93c;--tint:#fbeaf0}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.45 ui-rounded,"SF Pro Rounded",system-ui,"Segoe UI",sans-serif;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;padding:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible,label:focus-within,input:focus-visible{outline:3px solid #1769c2;outline-offset:2px}
+button:disabled{opacity:.32;cursor:default}
+[hidden]{display:none!important}
+svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#home{height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.cover{background:var(--rasp);color:#fff;padding:calc(env(safe-area-inset-top) + 36px) 28px 0;overflow:hidden}
+.cover>div,.shelf{max-width:1240px;margin:auto}
+.cover h1{font-size:clamp(36px,6vw,52px);line-height:1.05;margin:0 0 6px;font-weight:700}
+.cover p{margin:0;font-size:17px}
+#pencils{display:block;width:100%;height:clamp(110px,17vw,190px);margin-top:20px}
+.shelf{padding:28px 28px 8px}
+.shelf h2{font-size:24px;line-height:1.1;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:18px}
+.card{position:relative}
+.card>button:first-child{display:block;width:100%;text-align:left;font-weight:600}
+.card canvas,.card img{display:block;width:100%;aspect-ratio:3/4;border:1.5px solid var(--rule);border-radius:10px;background:#fff;margin-bottom:6px;object-fit:cover}
+.card small{display:block;font-weight:400;font-size:14px;color:var(--soft)}
+.card .acts{display:flex;gap:8px;margin-top:6px}
+.pill{min-height:44px;padding:0 16px;border-radius:22px;background:var(--tint);color:#7d1239;font-weight:600;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.pill.on,.pill.go{background:var(--rasp);color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.foot{padding-bottom:calc(env(safe-area-inset-bottom) + 40px)}
+.shelf p{margin:0 0 12px;color:var(--soft);max-width:62ch}
+</style>
+<main id="home">
+  <header class="cover"><div><h1>Scribble</h1><p>Pick a page and start colouring.</p><svg id="pencils" viewBox="0 0 1200 190" preserveAspectRatio="xMidYMin slice" aria-hidden="true"></svg></div></header>
+  <section class="shelf" id="install" hidden><h2>Add this to your Home Screen first</h2><p>Tap Share, then Add to Home Screen, and colour in the app from there. Drawings made here in Safari will not show up in it.</p></section>
+  <section class="shelf" id="mineBox" hidden><h2>Your drawings</h2><div class="grid" id="mine"></div></section>
+  <section class="shelf"><h2>Make a new page</h2><div class="row">
+    <button class="pill go" data-make="mandala">New mandala</button><button class="pill go" data-make="garden">New garden</button><button class="pill go" data-make="quilt">New quilt</button>
+    <button class="pill" id="blank">Blank paper</button>
+    <label class="pill" for="importFile">Add your own page<input type="file" id="importFile" accept="image/*"></label></div></section>
+  <section class="shelf"><h2>Pages</h2><div class="grid" id="pages"></div></section>
+  <section class="shelf"><h2>Backup</h2><p id="storeNote">Drawings are kept on this device only. Save a backup now and then in case the app is ever deleted.</p><div class="row"><button class="pill" id="backup">Save a backup</button><label class="pill" for="restoreFile">Restore a backup<input type="file" id="restoreFile" accept=".json,application/json"></label></div></section>
+  <section class="shelf foot"><h2>About</h2><p>Version <span id="version"></span>. <span id="updateNote" role="status"></span></p><div class="row"><button class="pill" id="update">Check for updates</button><button class="pill" id="shareApp">Share this app</button></div></section>
+</main>
+
+<style>
+#studio{position:fixed;inset:0;display:grid;grid-template:"bar bar" auto "desk side" minmax(0,1fr)/minmax(0,1fr) 304px;background:var(--desk);overscroll-behavior:none}
+#studio.left{grid-template:"bar bar" auto "side desk" minmax(0,1fr)/304px minmax(0,1fr)}
+#bar{grid-area:bar;background:var(--rasp);color:#fff;display:flex;align-items:center;gap:4px;padding:calc(env(safe-area-inset-top) + 4px) 10px 4px}
+#bar button{min-width:44px;height:44px;border-radius:12px;display:grid;place-items:center}
+#bar button.on{background:#fff;color:var(--rasp)}
+#lock{display:flex!important;gap:8px;padding:0 12px;font-weight:600}
+#title{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+#desk{grid-area:desk;position:relative;overflow:hidden;touch-action:none;cursor:crosshair}
+#sheet{position:absolute;left:0;top:0;width:1800px;height:2400px;transform-origin:0 0;background:#fff;isolation:isolate}
+#sheet canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#side{grid-area:side;background:var(--panel);display:flex;flex-direction:column;overflow:hidden;padding:0 0 env(safe-area-inset-bottom)}
+#studio.full #side{display:none}
+#studio.full{grid-template-columns:minmax(0,1fr) 0}#studio.full.left{grid-template-columns:0 minmax(0,1fr)}
+#tools{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:8px 10px}
+#tools button{display:grid;justify-items:center;gap:2px;padding:7px 0 5px;border-radius:12px;font-size:13px;color:var(--soft)}
+#tools button.on{background:var(--rasp);color:#fff}
+.box{padding:6px 14px 10px}
+.sl{display:grid;grid-template-columns:62px 1fr 40px;align-items:center;gap:8px;font-size:14px;height:44px}
+.sl output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:none;margin:0;touch-action:none}
+input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:#eadfe4}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;margin-top:-10px;border-radius:50%;background:var(--rasp);border:3px solid #fff;box-shadow:0 1px 4px #0005}
+#colour{border-top:1.5px solid var(--rule);padding-top:10px}
+.now{display:flex;align-items:center;gap:8px}
+.chip{position:relative;width:52px;height:44px;border-radius:12px;border:2px solid #fff;box-shadow:0 0 0 1.5px #b9a9b1;overflow:hidden;flex:none}
+.chip input{position:absolute;inset:-10px;width:80px;height:80px;border:0;padding:0;opacity:.001;cursor:pointer}
+.now button{width:44px;height:44px;display:grid;place-items:center;border-radius:12px;color:#7d1239}
+#palName{flex:1;text-align:center;font-weight:600;font-size:15px;line-height:1.15}
+#sw,#recent{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-top:9px}
+#recent{grid-template-columns:repeat(9,1fr);gap:6px}
+#sw button{aspect-ratio:1.12;border-radius:10px;box-shadow:inset 0 0 0 1px #0002}
+#recent button{aspect-ratio:1;border-radius:50%;box-shadow:inset 0 0 0 1px #0002}
+#sw button.on{outline:3px solid var(--ink);outline-offset:2px}
+#brushBox{flex:1;overflow-y:auto;border-top:1.5px solid var(--rule);-webkit-overflow-scrolling:touch;padding:0 10px 14px;touch-action:pan-y}
+#brushBox h3{font-size:14px;margin:0;padding:10px 4px 6px;color:var(--soft);font-weight:600}
+.bl{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.bl button{border-radius:12px;padding:6px 8px 5px;text-align:left;font-size:13px;line-height:1.2;font-weight:600;background:#f6f3f4}
+.bl button.on{background:var(--tint);box-shadow:inset 0 0 0 2.5px var(--rasp)}
+.bl canvas{display:block;width:100%;height:34px}
+#fillBox{border-top:1.5px solid var(--rule);padding:12px 14px;flex:1;overflow-y:auto}
+#fillBox p,#otherBox{font-size:15px;color:var(--soft)}
+#otherBox{border-top:1.5px solid var(--rule);padding:12px 14px;flex:1;margin:0}
+#menu{position:absolute;right:10px;top:calc(env(safe-area-inset-top) + 58px);background:#fff;border-radius:16px;box-shadow:0 8px 30px #0004;padding:8px;z-index:5;width:280px}
+#menu button{display:flex;justify-content:space-between;width:100%;min-height:48px;align-items:center;padding:0 12px;border-radius:10px;text-align:left}
+#menu b{color:var(--rasp)}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:22px;padding:11px 20px;z-index:9;max-width:88vw;text-align:center;pointer-events:none}
+@media (max-width:760px),(max-aspect-ratio:1/1){
+ #studio,#studio.left{grid-template:"bar" auto "desk" minmax(0,1fr) "side" auto/minmax(0,1fr)}
+ #studio.full,#studio.full.left{grid-template-columns:minmax(0,1fr)}
+ #side{display:grid;grid-template:"t c" auto "s c" auto/1fr 1fr;height:auto}
+ #tools{grid-area:t}#sliders{grid-area:s}#colour{grid-area:c;border:0}
+ #brushBox,#fillBox,#otherBox{grid-column:1/3}
+ #brushBox{overflow-x:auto;overflow-y:hidden;display:flex;gap:12px;padding:0 12px 10px;touch-action:pan-x}
+ #brushBox h3{padding:6px 2px 4px}#brushBox>div{flex:none}.bl{display:flex}.bl button{width:112px;flex:none}
+ #sw{grid-template-columns:repeat(6,1fr)}#sw button{aspect-ratio:1.5}
+}
+@media (max-width:600px){
+ #side{grid-template:"t" auto "s" auto "c" auto/minmax(0,1fr)}#brushBox,#fillBox,#otherBox{grid-column:1}
+ #tools{padding:4px 8px}#tools button{padding:4px 0 2px}#sliders{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 12px}.sl{grid-template-columns:auto 1fr}.sl output{display:none}
+ #colour{padding:2px 12px 6px}#sw{grid-template-columns:repeat(12,1fr);gap:4px;margin-top:6px}#sw button{aspect-ratio:.7;border-radius:6px}#recent{display:none}
+ #lock span,#full,#fit{display:none!important}#bar{gap:0;padding-inline:4px}#fillBox p{margin:6px 0}#title{font-size:14px}
+}
+</style>
+<section id="studio" hidden aria-label="Colouring">
+  <div id="bar">
+    <button id="back" aria-label="Back to pages"><svg class="i"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div id="title"></div>
+    <button id="lock" class="on" aria-pressed="true"><svg class="i"><rect x="5" y="11" width="14" height="9" rx="2"/><path id="shackle" d="M8 11V8a4 4 0 018 0v3"/></svg><span>Stay in lines</span></button>
+    <button id="undo" aria-label="Undo"><svg class="i"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 010 10h-3"/></svg></button>
+    <button id="redo" aria-label="Redo"><svg class="i"><path d="M16 5l4 4-4 4M20 9H10a5 5 0 000 10h3"/></svg></button>
+    <button id="fit" aria-label="Fit page to screen"><svg class="i"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <button id="full" aria-label="Hide tools"><svg class="i"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg></button>
+    <button id="share" aria-label="Save picture"><svg class="i"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/></svg></button>
+    <button id="more" aria-label="More options"><svg class="i"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></svg></button>
+  </div>
+  <div id="desk"><div id="sheet"><canvas id="paint"></canvas><canvas id="live"></canvas><canvas id="lines"></canvas></div></div>
+  <aside id="side">
+    <div id="tools">
+      <button data-tool="brush"><svg class="i"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L9 18.5zM14 6.5l3 3"/></svg>Brush</button>
+      <button data-tool="fill"><svg class="i"><path d="M5 12l7-7 7 7-7 7zM5 12h14M9 2l3 3M21 16c1 1.5 1 3.5 0 3.5s-1-2 0-3.5"/></svg>Fill</button>
+      <button data-tool="erase"><svg class="i"><path d="M4 15L14 5l6 6-8 8H8zM9 10l6 6M12 19h8"/></svg>Eraser</button>
+      <button data-tool="pick"><svg class="i"><path d="M4 20l1-4 8-8 3 3-8 8zM12 6l6 6M15 7l2-2a2 2 0 013 3l-2 2"/></svg>Pick</button>
+      <button data-tool="move"><svg class="i"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>Move</button>
+    </div>
+    <div class="box" id="sliders">
+      <label class="sl"><span>Size</span><input type="range" id="size" min="0" max="100" step="0.5"><output id="sizeOut"></output></label>
+      <label class="sl"><span>Strength</span><input type="range" id="op" min="5" max="100"><output id="opOut"></output></label>
+    </div>
+    <div class="box" id="colour">
+      <div class="now"><label class="chip" id="chip"><input type="color" id="custom" aria-label="Choose any colour"></label>
+        <button id="palPrev" aria-label="Previous palette"><svg class="i"><path d="M15 6l-6 6 6 6"/></svg></button><div id="palName"></div><button id="palNext" aria-label="Next palette"><svg class="i"><path d="M9 6l6 6-6 6"/></svg></button>
+        <button id="keep" aria-label="Keep this colour in My colours"><svg class="i"><path d="M12 5v14M5 12h14"/></svg></button></div>
+      <div id="sw"></div><div id="recent"></div>
+    </div>
+    <div id="brushBox"></div>
+    <div id="fillBox" hidden><div class="row" id="fillKinds"><button class="pill" data-fill="flat">Flat</button><button class="pill" data-fill="linear">Blend</button><button class="pill" data-fill="radial">Glow</button></div>
+      <div id="second" class="now" style="margin-top:12px"><span>Fades to</span><label class="chip" id="chip2"><input type="color" id="custom2" aria-label="Second colour"></label><button id="swap" class="pill" style="width:auto;display:inline-flex">Swap</button></div><p id="fillTip"></p></div>
+    <p id="otherBox" hidden></p>
+  </aside>
+  <div id="menu" hidden>
+    <button id="mFinger">Draw with finger <b></b></button><button id="mHand">Tools on the <b></b></button><button id="mClear">Clear all colour</button></div>
+</section>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="/src/app.js"></script>
+</body>
+</html>
