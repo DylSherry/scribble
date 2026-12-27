@@ -105,7 +105,7 @@ export const Engine = (() => {
   }
 
   class Stroke extends Path {
-    constructor(ctx, b, size, col) { super(); Object.assign(this, { ctx, b, size, tips: tinted(b, col) }); }
+    constructor(ctx, b, size, col, turn = 0) { super(); Object.assign(this, { ctx, b, size, turn, tips: tinted(b, col) }); }
     dab(x, y, p, t, dir) {
       const b = this.b, c = this.ctx, pr = Math.min(1, Math.pow(p * 1.45, .85));
       let s = this.size * (1 - b.ps + b.ps * pr), a = b.flow * (1 - b.pa + b.pa * pr);
@@ -114,7 +114,8 @@ export const Engine = (() => {
       if (b.scat) { const q = Math.sqrt(Math.random()) * s * b.scat, w = Math.random() * 7; x += Math.cos(w) * q; y += Math.sin(w) * q; s *= b.bit * (.5 + Math.random()); }
       const n = this.tips.length, im = this.tips[n === 1 ? 0 : b.tint === 'hue' ? (this.dist / 6 | 0) % n : Math.random() * n | 0];
       c.globalAlpha = Math.min(1, a);
-      const r = b.nib != null ? b.nib : b.rot === 'any' ? Math.random() * 6.28 : b.rot === 'dir' ? dir : 0;
+      const r = b.nib != null ? b.nib - this.turn : // a pen nib keeps its angle to the hand, not the page
+        b.rot === 'any' ? Math.random() * 6.28 : b.rot === 'dir' ? dir : 0;
       if (r) { const k = Math.cos(r), q = Math.sin(r); c.setTransform(k, q, -q, k, x, y); } else c.setTransform(1, 0, 0, 1, x, y);
       const h = b.nib != null ? s * .24 : s; c.drawImage(im, -s / 2, -h / 2, s, h);
       this.grow(x, y, s * .72 + 2); return next;

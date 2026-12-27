@@ -96,7 +96,7 @@ const endBlend = ok => {
 const begin = (x, y, p, t) => {
   if (tool === 'blend') return beginBlend(x, y, p);
   const b = brushOf(key()), erase = tool === 'erase'; if (prefs.lock) useMask(x, y);
-  const col = erase ? '#ffffff' : prefs.col; cur = { kind: 'stroke', b, col, erase, lock: prefs.lock, op: opOf() / 100, all: null, s: new Engine.Stroke(X.raw, b, sizeOf(), col) };
+  const col = erase ? '#ffffff' : prefs.col; cur = { kind: 'stroke', b, col, erase, lock: prefs.lock, op: opOf() / 100, all: null, s: new Engine.Stroke(X.raw, b, sizeOf(), col, v.r) };
   showLive(cur.op, b.blend); cur.s.add(x, y, p, t); queue();
 };
 const queue = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; compose(); }); };
@@ -129,13 +129,22 @@ const drawFill = () => {
 const pickAt = (x, y) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const [r, g, b, a] = X.paint.getImageData(x | 0, y | 0, 1, 1).data; if (a < 20) return toast('No colour there yet'); const m = v => Math.round(v * a / 255 + 255 - a).toString(16).padStart(2, '0'); setCol('#' + m(r) + m(g) + m(b)); setTool('brush'); };
 
 /* ---------- view and pointers ---------- */
-const v = { x: 0, y: 0, s: .3 }, desk = $('desk');
+const v = { x: 0, y: 0, s: .3, r: 0 }, // where the page's corner sits, its zoom, and its turn in radians
+   desk = $('desk');
 let mine = false; // true once she has zoomed or moved the page: from then on only the Fit button may reset it
-const place = () => { $('sheet').style.transform = `translate(${v.x}px,${v.y}px) scale(${v.s})`; };
-const fit = () => { const w = desk.clientWidth, h = desk.clientHeight; if (!w) return; mine = false; v.s = Math.min((w - 24) / W, (h - 24) / H); v.x = (w - W * v.s) / 2; v.y = (h - H * v.s) / 2; place(); };
+const place = () => { $('sheet').style.transform = `translate(${v.x}px,${v.y}px) rotate(${v.r}rad) scale(${v.s})`; };
+const fit = () => { const w = desk.clientWidth, h = desk.clientHeight; if (!w) return; mine = false; v.r = 0; v.s = Math.min((w - 24) / W, (h - 24) / H); v.x = (w - W * v.s) / 2; v.y = (h - H * v.s) / 2; place(); };
 const zoomAt = (cx, cy, k) => { mine = true; const s = clamp(v.s * k, .08, 6); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; place(); };
 const loc = e => { const r = desk.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-const page = e => { const [x, y] = loc(e); return [(x - v.x) / v.s, (y - v.y) / v.s]; };
+const page = e => { const [x, y] = loc(e), dx = x - v.x, dy = y - v.y, c = Math.cos(v.r), s = Math.sin(v.r); return [(dx * c + dy * s) / v.s, (dy * c - dx * s) / v.s]; };
+const turnTo = (cx, cy, r) => { const d = r - v.r, c = Math.cos(d), s = Math.sin(d), x = v.x - cx, y = v.y - cy; v.x = cx + x * c - y * s; v.y = cy + x * s + y * c; v.r = r; place(); };
+// Twisting turns the page only after a clear twist, so a plain pinch stays level. It settles on straight, sideways and upside down.
+const LOOSE = .16, SNAP = .1, QUARTER = Math.PI / 2, wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+let twist = null;
+const twistBy = (cx, cy, d) => {
+  twist ||= { sum: 0, raw: v.r, on: false }; twist.sum += d; if (twist.on) twist.raw += d; else if (Math.abs(twist.sum) > LOOSE) twist.on = true; else return;
+  const near = Math.round(twist.raw / QUARTER) * QUARTER; turnTo(cx, cy, wrap(Math.abs(twist.raw - near) < SNAP ? near : twist.raw));
+};
 const lean = e => { let a = e.altitudeAngle; if (a == null) { const x = Math.tan((e.tiltX || 0) * Math.PI / 180), y = Math.tan((e.tiltY || 0) * Math.PI / 180); a = Math.atan(1 / Math.max(1e-6, Math.hypot(x, y))); } return e.pointerType === 'pen' ? clamp((.95 - a) / .6, 0, 1) : 0; };
 const press = e => e.pointerType === 'pen' ? Math.max(.02, e.pressure) : .5;
 let drawing = null, touches = new Map(), g0 = null, tap = null, penAt = -1e9, pan = null, space = false;
@@ -149,10 +158,10 @@ desk.addEventListener('pointerdown', e => {
     touches.set(e.pointerId, loc(e)); const n = touches.size;
     if (n === 1) tap = { t: performance.now(), n: 1, moved: false }; else if (tap) tap.n = Math.max(tap.n, n);
     if (n === 1 && tool !== 'move' && prefs.finger !== false) return start(e);
-    if (n >= 2 && drawing != null) { finish(false); drawing = null; }
-    g0 = null; return;
+    twist = null; if (n >= 2 && drawing != null) { finish(false); drawing = null; }
+    g0 = null; gesture(); return; // note where the fingers start
   }
-  if (e.pointerType === 'pen') { if (prefs.finger == null) { prefs.finger = false; savePrefs(); menu(); toast('Pencil found. Two fingers move and zoom the page.', 3800); } if (cur) finish(false); touches.clear(); g0 = tap = null; }
+  if (e.pointerType === 'pen') { if (prefs.finger == null) { prefs.finger = false; savePrefs(); menu(); toast('Pencil found. Two fingers move, zoom and turn the page.', 3800); } if (cur) finish(false); touches.clear(); g0 = tap = null; }
   if (tool === 'move' || space || e.button === 1) { pan = [e.pointerId, ...loc(e)]; return; }
   start(e);
 });
@@ -164,8 +173,8 @@ desk.addEventListener('pointermove', e => {
   const ev = e.getCoalescedEvents?.() || []; for (const q of ev.length ? ev : [e]) { const [x, y] = page(q), l = cur.s.pts.at(-1); if (Math.hypot(x - l[0], y - l[1]) > .6) cur.s.add(x, y, press(q), lean(q)); } queue();
 });
 const gesture = () => {
-  const p = [...touches.values()]; if (p.length < 2 && tool !== 'move') return; const a = p[0], b = p[1] || a, m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1]), p.length];
-  if (g0 && g0[3] === m[3]) { mine = true; v.x += m[0] - g0[0]; v.y += m[1] - g0[1]; place(); if (g0[2] > 20 && m[2] > 20) zoomAt(m[0], m[1], m[2] / g0[2]); } g0 = m;
+  const p = [...touches.values()]; if (p.length < 2 && tool !== 'move') return; const a = p[0], b = p[1] || a, m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1]), p.length, Math.atan2(b[1] - a[1], b[0] - a[0])];
+  if (g0 && g0[3] === m[3]) { mine = true; v.x += m[0] - g0[0]; v.y += m[1] - g0[1]; place(); if (g0[2] > 20 && m[2] > 20) { zoomAt(m[0], m[1], m[2] / g0[2]); twistBy(m[0], m[1], wrap(m[4] - g0[4])); } } g0 = m;
 };
 const up = (e, ok) => {
   if (pan && pan[0] === e.pointerId) pan = null;
@@ -262,7 +271,7 @@ const panel = () => {
   document.querySelectorAll('[data-fill]').forEach(b => { const on = b.dataset.fill === prefs.fill; b.classList.toggle('on', on); b.ariaPressed = on; });
   $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('mixBox').hidden = tool !== 'blend'; $('otherBox').hidden = ['brush', 'fill', 'blend'].includes(tool);
   document.querySelectorAll('[data-mix]').forEach(b => { const on = b.dataset.mix === prefs.blend; b.classList.toggle('on', on); b.ariaPressed = on; }); $('mixTip').textContent = brushOf(prefs.blend).tip;
-  [$('otherName').textContent, $('otherTip').textContent] = { erase: ['Eraser', 'Rubs out colour. The lines always stay.'], pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom.'] }[tool] || ['', ''];
+  [$('otherName').textContent, $('otherTip').textContent] = { erase: ['Eraser', 'Rubs out colour. The lines always stay.'], pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom, twist to turn.'] }[tool] || ['', ''];
   $('second').hidden = prefs.fill === 'flat'; $('fillTip').textContent = { flat: 'Tap a shape to fill it.', linear: 'Tap a shape, or drag across it to set the direction.', radial: 'Tap where the glow starts, or drag to set how far it spreads.' }[prefs.fill];
   const z = sizeOf(); $('size').disabled = !['brush', 'blend', 'erase'].includes(tool); $('op').disabled = !['brush', 'blend', 'erase', 'fill'].includes(tool);
   if (z) { $('size').value = fromSize(z); $('sizeOut').textContent = z; } $('op').value = opOf(); $('opOut').textContent = opOf() + '%';
