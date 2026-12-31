@@ -19,6 +19,8 @@
 <main id="home" class="screen">
   <div class="cover"><div><header><h1>Scribble</h1><p>Pick a page and start colouring.</p></header><svg id="pencils" viewBox="0 0 1200 190" preserveAspectRatio="xMaxYMin slice" aria-hidden="true"></svg></div></div>
   <section class="shelf" id="install" hidden><div class="panel"><h2>Add this to your Home Screen first</h2><p>Tap Share, then Add to Home Screen, and colour in the app from there. Drawings made here in Safari will not show up in it.</p></div></section>
+  <section class="shelf" id="nudge" hidden><div class="panel"><div><h2 id="nudgeTitle"></h2><p id="nudgeText"></p></div><div class="row"><button class="pill" id="nudgeLater">Later</button><button class="pill go" id="nudgeGo"></button></div></div></section>
+  <section class="shelf" id="goOnBox" hidden><button id="goOn"><span id="goOnPic"></span><span class="cap"><small>Continue</small><b id="goOnTitle"></b><small id="goOnWhen"></small></span><svg class="i" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></section>
   <section class="shelf"><h2>Make a new page</h2><div class="tiles">
     <button class="tile" data-make="mandala"><span><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.4"/><path d="M12 9.6c-2.6-2.2-2.6-5 0-7 2.6 2 2.6 4.8 0 7zM12 14.4c2.6 2.2 2.6 5 0 7-2.6-2-2.6-4.8 0-7zM9.6 12c-2.2 2.6-5 2.6-7 0 2-2.6 4.8-2.6 7 0zM14.4 12c2.2-2.6 5-2.6 7 0-2 2.6-4.8 2.6-7 0z"/></svg></span>Mandala</button>
     <button class="tile" data-make="garden"><span><svg class="i" viewBox="0 0 24 24"><path d="M12 21v-9M12 12C8 12 6.5 9 7 4l2.700 2L12 3l2.300 3L17 4c.5 5-1 8-5 8zM12 18c-1-2.5-3-3.5-5.5-3.5 0 2.5 2 4 5.5 3.5zM12 18c1-2.5 3-3.5 5.5-3.5 0 2.5-2 4-5.5 3.5z"/></svg></span>Garden</button>
@@ -33,7 +35,7 @@
 </main>
 <main id="library" class="screen" hidden>
   <div class="cover"><div><header><h1>Library</h1><p>Everything you have started, newest first.</p></header></div></div>
-  <section class="shelf last"><div class="seg" id="shelfTabs"><button data-shelf="all">All</button><button data-shelf="going">In progress</button><button data-shelf="done">Finished</button></div>
+  <section class="shelf last"><div class="seg" id="shelfTabs"><button data-shelf="all">All</button><button data-shelf="going">In progress</button><button data-shelf="done">Finished</button><button data-shelf="bin" hidden>Deleted</button></div><p id="binNote" hidden>Deleted drawings stay here for 30 days. Tap one to bring it back.</p>
     <div class="grid" id="mine"></div><div class="empty" id="mineEmpty" hidden><svg class="i" viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18.5zM14 6.5l3 3M3 22c4-1.5 7 1 10 0s4-1 8 0"/></svg><b id="emptyTitle"></b><p id="emptyText"></p><button class="pill go" id="emptyGo">Choose a page</button></div></section>
 </main>
 <div id="pickBar" class="pop" hidden><span id="pickCount"></span><button class="pill go" id="pickMove">Move to folder</button></div>
@@ -43,7 +45,7 @@
 <section id="studio" class="pop" hidden aria-label="Colouring">
   <div id="bar">
     <button id="back" aria-label="Back to pages"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
-    <div id="title"></div>
+    <button id="title" aria-label="Rename this drawing"></button>
     <button id="lock" class="on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path id="shackle" d="M8 11V8a4 4 0 018 0v3"/></svg><span>Stay in lines</span></button>
     <button id="undo" aria-label="Undo"><svg class="i" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 010 10h-3"/></svg></button>
     <button id="redo" aria-label="Redo"><svg class="i" viewBox="0 0 24 24"><path d="M16 5l4 4-4 4M20 9H10a5 5 0 000 10h3"/></svg></button>
@@ -85,7 +87,7 @@
     <div id="all" hidden></div>
   </div>
   <div id="menu" class="pop" hidden>
-    <button id="mFinger">Draw with finger <b></b></button><button id="mHand">Tools on the <b></b></button><button id="mClear">Clear all colour</button></div>
+    <button id="mDone">Mark as finished</button><button id="mGaps">Close small gaps <b></b></button>    <button id="mFinger">Draw with finger <b></b></button><button id="mHand">Tools on the <b></b></button><button id="mClear">Clear all colour</button></div>
 </section>
 <div id="toast" class="pop" role="status" hidden></div>
 <script type="module" src="/src/app.js"></script>

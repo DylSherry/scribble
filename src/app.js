@@ -1,5 +1,5 @@
 import { PAGE_W, PAGE_H, Pages } from './pages.js';
-import { BRUSHES, ERASER, Engine } from './brushes.js';
+import { BRUSHES, ERASERS, Engine } from './brushes.js';
 import { Art, MyPages, Folders, uid } from './store.js';
 import { initLibrary } from './library.js';
 import { regions } from './regions.js';
@@ -9,10 +9,11 @@ import { VERSION, findUpdate, installUpdate, shareApp, appUrl, inIosBrowser, sta
 
 const $ = id => document.getElementById(id), W = PAGE_W, H = PAGE_H, mk = Engine.mk;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-let toastT; const toast = (m, ms = 2600) => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms); };
+// action: an optional { label, go } button, such as Undo
+let toastT; const toast = (m, ms = 2600, action) => { const t = $('toast'); t.replaceChildren(m); t.classList.toggle('acts', !!action); if (action) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { t.hidden = true; action.go(); }; t.append(b); } t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); };
 
 /* ---------- storage: drawings in IndexedDB, settings in localStorage ---------- */
-const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, recent: [], sizes: {}, ops: {}, lock: true, shelf: 'all', vivid: 88, fill: 'flat', blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
+const prefs = Object.assign({ brush: 'colour', col: '#d6336c', col2: '#ffd43b', pal: 1, recent: [], sizes: {}, ops: {}, lock: true, shelf: 'all', vivid: 88, fill: 'flat', eraser: 'erase', favs: [], blend: 'mix-soft', finger: null, left: false }, (() => { try { return JSON.parse(localStorage.getItem('scribble') || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem('scribble', JSON.stringify(prefs)); } catch {} };
 
 /* ---------- canvases ----------
@@ -50,16 +51,17 @@ const toLines = (src, photo) => {
 
 /* ---------- areas: worked out by a helper off the main thread, and remembered for the last few pages ---------- */
 let lab = null, boxes = null, helper = null, asked = 0; const waits = new Map(), known = new Map();
-const ask = im => new Promise(ok => {
-  const id = ++asked, here = () => ok(regions(im.data, W, H));
+const GAP = 12; // breaks up to twice this wide, in page units, are closed on pages she added herself
+const ask = (im, gap) => new Promise(ok => {
+  const id = ++asked, here = () => ok(regions(im.data, W, H, gap));
   try {
     if (!helper) { helper = new Worker(new URL('./regions.worker.js', import.meta.url), { type: 'module' }); helper.onmessage = e => { waits.get(e.data.id)?.ok(e.data); waits.delete(e.data.id); }; helper.onerror = () => { helper = null; for (const w of waits.values()) w.here(); waits.clear(); }; }
-    waits.set(id, { ok, here }); helper.postMessage({ id, data: im.data.buffer.slice(0), w: W, h: H });
+    waits.set(id, { ok, here }); helper.postMessage({ id, data: im.data.buffer.slice(0), w: W, h: H, gap });
   } catch { waits.delete(id); here(); }
 });
 const recall = (name, r) => { if (!name) return; known.delete(name); known.set(name, r); while (known.size > 3) known.delete(known.keys().next().value); };
 let early = null; // for pages drawn in code, the areas are started from a small copy while the sharp one is still being drawn
-const findRegions = async name => { let r = known.get(name); if (!r && early) r = await early; early = null; if (!r) { const m = X.mask; wipe(m); m.imageSmoothingQuality = 'high'; m.drawImage(lines, 0, 0, W, H); const im = m.getImageData(0, 0, W, H); wipe(m); r = await ask(im); } recall(name, r); lab = r.lab; boxes = r.boxes; maskId = -1; return r; };
+const findRegions = async (name, gap = 0) => { if (name && gap) name += ' closed'; let r = known.get(name); if (!r && early) r = await early; early = null; if (!r) { const m = X.mask; wipe(m); m.imageSmoothingQuality = 'high'; m.drawImage(lines, 0, 0, W, H); const im = m.getImageData(0, 0, W, H); wipe(m); r = await ask(im, gap); } recall(name, r); lab = r.lab; boxes = r.boxes; maskId = -1; return r; };
 let maskId = -1, maskTiles = new Set();
 const useMask = (x, y) => { // x and y in page units
   const id = lab[clamp(y | 0, 0, H - 1) * W + clamp(x | 0, 0, W - 1)], b = boxes.at(id); if (id === maskId) return b;
@@ -85,8 +87,8 @@ const buttons = () => { $('undo').disabled = !undo.length; $('redo').disabled = 
 
 /* ---------- drawing ---------- */
 let tool = 'brush', cur = null, art = null, frame = 0;
-const brushOf = id => id === 'erase' ? ERASER : BLENDERS.find(b => b.id === id) || BRUSHES.flatMap(g => g[1]).find(b => b.id === id) || BRUSHES[0][1][0];
-const key = () => tool === 'erase' ? 'erase' : tool === 'fill' ? 'fill' : tool === 'blend' ? prefs.blend : prefs.brush;
+const brushOf = id => ERASERS.find(b => b.id === id) || BLENDERS.find(b => b.id === id) || BRUSHES.flatMap(g => g[1]).find(b => b.id === id) || BRUSHES[0][1][0];
+const key = () => tool === 'erase' ? prefs.eraser : tool === 'fill' ? 'fill' : tool === 'blend' ? prefs.blend : prefs.brush;
 const sizeOf = () => prefs.sizes[key()] ?? brushOf(key()).size, opOf = () => prefs.ops[key()] ?? (key() === 'fill' ? 100 : brushOf(key()).op);
 const rect = b => { const x = Math.max(0, Math.floor(b[0])), y = Math.max(0, Math.floor(b[1])); return [x, y, Math.min(PW, Math.ceil(b[2])) - x, Math.min(PH, Math.ceil(b[3])) - y]; };
 const showLive = (op, blend) => { live.style.opacity = op; live.style.mixBlendMode = blend || 'normal'; };
@@ -160,6 +162,12 @@ const glideTo = to => {
   const tick = now => { const t = clamp((now - t0) / 280, 0, 1), k = 1 - Math.pow(1 - t, 3); if (t >= 1) return land(); const s = a.s * Math.pow(to.s / a.s, k), r = a.r + turn * k, m = middle({ x: 0, y: 0, s, r }); Object.assign(v, { s, r, x: A[0] + (B[0] - A[0]) * k - m[0], y: A[1] + (B[1] - A[1]) * k - m[1] }); place(); gliding.f = requestAnimationFrame(tick); };
   gliding.f = requestAnimationFrame(tick);
 };
+// Let go of a page that is too small, or mostly off the screen, and it comes back.
+const keepClose = () => {
+  if (gliding || $('studio').hidden) return; const w = desk.clientWidth, h = desk.clientHeight, c = Math.abs(Math.cos(v.r)), s = Math.abs(Math.sin(v.r)), bw = W * c + H * s, bh = W * s + H * c, least = Math.min((w - 32) / bw, (h - 32) / bh);
+  let m = middle(v), z = v.s; if (z < least * .98) { z = least; m = [w / 2, h / 2]; } else { const hw = bw * z / 2, hh = bh * z / 2, sx = Math.min(w * .4, hw * 2), sy = Math.min(h * .4, hh * 2); m = [clamp(m[0], sx - hw, w - sx + hw), clamp(m[1], sy - hh, h - sy + hh)]; }
+  const o = middle({ x: 0, y: 0, s: z, r: v.r }), to = { x: m[0] - o[0], y: m[1] - o[1], s: z, r: v.r }; if (Math.hypot(to.x - v.x, to.y - v.y) > 1 || z !== v.s) { if (z === least && !v.r) mine = false; glideTo(to); }
+};
 const fitSoftly = () => { mine = false; glideTo(fitted()); };
 const zoomAt = (cx, cy, k) => { mine = true; const s = clamp(v.s * k, .08, 6); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; place(); };
 const loc = e => { const r = desk.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
@@ -195,7 +203,7 @@ desk.addEventListener('pointerdown', e => {
 });
 desk.addEventListener('pointermove', e => {
   if (pan && pan[0] === e.pointerId) { const [x, y] = loc(e); mine = true; v.x += x - pan[1]; v.y += y - pan[2]; pan[1] = x; pan[2] = y; return place(); }
-  if (touches.has(e.pointerId)) { const q = loc(e), o = touches.get(e.pointerId); if (tap && Math.hypot(q[0] - o[0], q[1] - o[1]) > 6) tap.moved = true; touches.set(e.pointerId, q); if (drawing !== e.pointerId) return gesture(); }
+  if (touches.has(e.pointerId)) { const q = loc(e), o = touches.get(e.pointerId); o.from ||= o; if (tap && Math.hypot(q[0] - o.from[0], q[1] - o.from[1]) > 12) tap.moved = true; q.from = o.from; touches.set(e.pointerId, q); if (drawing !== e.pointerId) return gesture(); }
   if (drawing !== e.pointerId || !cur) return;
   if (cur.kind === 'fill') { [cur.x, cur.y] = page(e).map(n => n * Q); if (prefs.fill !== 'flat') drawFill(); return; }
   const ev = e.getCoalescedEvents?.() || []; for (const q of ev.length ? ev : [e]) { const [x, y] = page(q).map(n => n * Q), l = cur.s.pts.at(-1); if (Math.hypot(x - l[0], y - l[1]) * v.s / Q > .25) cur.s.add(x, y, press(q), lean(q)); } queue();
@@ -204,17 +212,19 @@ const gesture = () => {
   const p = [...touches.values()]; if (p.length < 2 && tool !== 'move') return; const a = p[0], b = p[1] || a, m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1]), p.length, Math.atan2(b[1] - a[1], b[0] - a[0])];
   if (g0 && g0[3] === m[3]) { mine = true; v.x += m[0] - g0[0]; v.y += m[1] - g0[1]; place(); if (g0[2] > 20 && m[2] > 20) { zoomAt(m[0], m[1], m[2] / g0[2]); twistBy(m[0], m[1], wrap(m[4] - g0[4])); } } g0 = m;
 };
+// After the Pencil has been used, one finger does nothing, so that a resting palm leaves no marks. Say so if she seems to be trying.
+let hinted = 0; const fingerHint = () => { const now = performance.now(); if (now - penAt < 1500 || hinted > 2 || cur) return; hinted++; toast('Finger drawing is off, so your palm leaves no marks', 6000, { label: 'Turn on', go: () => { prefs.finger = true; savePrefs(); menu(); toast('You can draw with a finger now'); } }); };
 const up = (e, ok) => {
-  if (pan && pan[0] === e.pointerId) pan = null;
+  if (pan && pan[0] === e.pointerId) { pan = null; keepClose(); }
   if (e.pointerType === 'pen') penAt = performance.now();
   if (drawing === e.pointerId) { if (tool === 'pick' && ok) pickAt(...page(e)); else finish(ok); drawing = null; }
-  if (touches.delete(e.pointerId)) { g0 = null; if (!touches.size && tap) { if (ok && !tap.moved && tap.n > 1 && performance.now() - tap.t < 320) tap.n === 2 ? doUndo() : doRedo(); tap = null; } }
+  if (touches.delete(e.pointerId)) { g0 = null; if (!touches.size && tap) { if (ok && !tap.moved && tap.n > 1 && performance.now() - tap.t < 320) tap.n === 2 ? doUndo() : doRedo(); else if (tap.n > 1 || tool === 'move') keepClose(); else if (tap.moved && prefs.finger === false) fingerHint(); tap = null; } }
 };
 desk.addEventListener('pointerup', e => up(e, true)); desk.addEventListener('pointercancel', e => up(e, false));
 for (const t of ['touchstart', 'touchmove', 'contextmenu', 'gesturestart']) desk.addEventListener(t, e => e.preventDefault(), { passive: false });
 document.addEventListener('gesturestart', e => e.preventDefault());
-desk.addEventListener('wheel', e => { e.preventDefault(); if (!lab) return; land(); if (e.ctrlKey || !e.shiftKey) zoomAt(...loc(e), Math.exp(-e.deltaY * .0016)); }, { passive: false });
-addEventListener('keydown', e => { if ($('studio').hidden) return; if (e.key === ' ' && e.target === document.body) { space = true; e.preventDefault(); } if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); } });
+let wheelT; desk.addEventListener('wheel', e => { e.preventDefault(); if (!lab) return; land(); if (e.ctrlKey || !e.shiftKey) zoomAt(...loc(e), Math.exp(-e.deltaY * .0016)); clearTimeout(wheelT); wheelT = setTimeout(keepClose, 220); }, { passive: false });
+addEventListener('keydown', e => { if ($('studio').hidden || !$('sheetBox').hidden) return; if (e.key === 'Escape') { $('menu').hidden = true; closePicker(); } if (e.key === ' ' && e.target === document.body) { space = true; e.preventDefault(); } if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); } });
 addEventListener('keyup', e => { if (e.key === ' ') space = false; });
 // When the space around the page changes, a page she has placed stays exactly where it is on screen. Turning the iPad keeps the same spot in the middle.
 let was = null;
@@ -297,10 +307,11 @@ const panel = () => {
   document.querySelectorAll('[data-tool]').forEach(b => { const on = b.dataset.tool === tool; b.classList.toggle('on', on); b.ariaPressed = on; });
   glide($('tools')); document.querySelectorAll('[data-brush]').forEach(b => { const on = b.dataset.brush === prefs.brush; b.classList.toggle('on', on); b.ariaPressed = on; });
   document.querySelectorAll('[data-fill]').forEach(b => { const on = b.dataset.fill === prefs.fill; b.classList.toggle('on', on); b.ariaPressed = on; });
-  $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('mixBox').hidden = tool !== 'blend'; $('otherBox').hidden = ['brush', 'fill', 'blend'].includes(tool);
-  document.querySelectorAll('[data-mix]').forEach(b => { const on = b.dataset.mix === prefs.blend; b.classList.toggle('on', on); b.ariaPressed = on; }); $('mixTip').textContent = brushOf(prefs.blend).tip;
-  $('otherIcon').setAttribute('d', $('tools').querySelector('.on path').getAttribute('d')); [$('otherName').textContent, $('otherTip').textContent] = { erase: ['Eraser', 'Rubs out colour. The lines always stay.'], pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom, twist to turn.'] }[tool] || ['', ''];
-  $('second').hidden = prefs.fill === 'flat'; $('fillTip').textContent = { flat: 'Tap a shape to fill it.', linear: 'Tap a shape, or drag across it to set the direction.', radial: 'Tap where the glow starts, or drag to set how far it spreads.' }[prefs.fill];
+  $('brushBox').hidden = tool !== 'brush'; $('fillBox').hidden = tool !== 'fill'; $('mixBox').hidden = tool !== 'blend' && tool !== 'erase'; $('otherBox').hidden = ['brush', 'fill', 'blend', 'erase'].includes(tool);
+  const rub = tool === 'erase', now = rub ? prefs.eraser : prefs.blend; $('mixBox').querySelector('h3').textContent = rub ? 'Erasers' : 'Blending';
+  document.querySelectorAll('[data-mix]').forEach(b => { const on = b.dataset.mix === now; b.hidden = rub !== b.dataset.mix.startsWith('erase'); b.classList.toggle('on', on); b.ariaPressed = on; }); $('mixTip').textContent = rub ? 'Rubs out colour. The lines always stay.' : brushOf(prefs.blend).tip;
+  $('otherIcon').setAttribute('d', $('tools').querySelector('.on path').getAttribute('d')); [$('otherName').textContent, $('otherTip').textContent] = { pick: ['Pick a colour', 'Tap a colour on your drawing to use it again.'], move: ['Move the page', 'Drag to move the page. Pinch to zoom, twist to turn.'] }[tool] || ['', ''];
+  edges(); $('second').hidden = prefs.fill === 'flat'; $('fillTip').textContent = { flat: 'Tap a shape to fill it.', linear: 'Tap a shape, or drag across it to set the direction.', radial: 'Tap where the glow starts, or drag to set how far it spreads.' }[prefs.fill];
   const z = sizeOf(); $('size').disabled = !['brush', 'blend', 'erase'].includes(tool); $('op').disabled = !['brush', 'blend', 'erase', 'fill'].includes(tool);
   if (z) { $('size').value = fromSize(z); $('sizeOut').textContent = z; } $('op').value = opOf(); $('opOut').textContent = opOf() + '%'; fill($('size')); fill($('op'));
   $('lock').classList.toggle('on', prefs.lock); $('lock').ariaPressed = prefs.lock;
@@ -308,13 +319,21 @@ const panel = () => {
 const option = (box, attr, id, name) => { const n = document.createElement('button'), c = mk(240, 68), t = document.createElement('span'); n.dataset[attr] = id; t.textContent = name; n.append(c, t); $(box).append(n); return [n, c]; };
 const fillPics = [['flat', 'Flat'], ['linear', 'Blend'], ['radial', 'Glow']].map(([id, name]) => [id, option('fillKinds', 'fill', id, name)[1]]);
 function drawFills() { for (const [id, c] of fillPics) { const g = c.getContext('2d'); let s = prefs.col; if (id !== 'flat') { s = id === 'linear' ? g.createLinearGradient(20, 0, 220, 0) : g.createRadialGradient(120, 34, 0, 120, 34, 100); s.addColorStop(0, prefs.col); s.addColorStop(1, prefs.col2); } g.clearRect(0, 0, 240, 68); g.fillStyle = s; g.beginPath(); g.roundRect(8, 8, 224, 52, 16); g.fill(); g.strokeStyle = '#0002'; g.lineWidth = 2; g.stroke(); } }
-document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); reveal(); });
 document.querySelectorAll('[data-fill]').forEach(b => b.onclick = () => { prefs.fill = b.dataset.fill; savePrefs(); panel(); });
 for (const b of BLENDERS) { // the picture on each button is made by the tool itself
   const [n, c] = option('mixKinds', 'mix', b.id, b.name), g = c.getContext('2d'); g.fillStyle = '#c2255c'; g.fillRect(8, 8, 112, 52); g.fillStyle = '#ffc93c'; g.fillRect(120, 8, 112, 52);
   const im = g.getImageData(0, 0, 240, 68), soft = b.id === 'mix-soft', q = new Blend({ data: im.data, w: 240, h: 68 }, b, soft ? 60 : 22, 1); for (let i = 0; i <= 40; i++) soft ? q.add(120 + 30 * Math.sin(i), 8 + i * 1.3, 1) : q.add(120 + 62 * Math.sin(i * .5), 14 + i, 1); q.end(); g.putImageData(im, 0, 0);
   n.onclick = () => { prefs.blend = b.id; savePrefs(); panel(); };
 }
+for (const b of ERASERS) {
+  const [n, c] = option('mixKinds', 'mix', b.id, b.name), g = c.getContext('2d'), t = mk(240, 68), s = new Engine.Stroke(t.getContext('2d'), b, b.id === 'erase' ? 22 : 40, '#000'); g.fillStyle = '#c2255c'; g.beginPath(); g.roundRect(8, 8, 224, 52, 12); g.fill(); for (let i = 0; i <= 30; i++) s.add(30 + i * 6, 34 + Math.sin(i / 4.8) * 9, .7); s.end(); g.globalCompositeOperation = 'destination-out'; g.drawImage(t, 0, 0);
+  n.onclick = () => { prefs.eraser = b.id; savePrefs(); panel(); };
+}
+// Rows fade at an edge that has more to scroll to.
+function edges() { for (const b of document.querySelectorAll('.opts')) { const x = b.scrollWidth > b.clientWidth + 2, at = x ? b.scrollLeft : b.scrollTop, most = x ? b.scrollWidth - b.clientWidth : b.scrollHeight - b.clientHeight; b.style.setProperty('--a', at > 4 ? '36px' : '0px'); b.style.setProperty('--z', most - at > 4 ? '56px' : '0px'); } }
+document.querySelectorAll('.opts').forEach(b => { b.addEventListener('scroll', edges, { passive: true }); new ResizeObserver(edges).observe(b); });
+const reveal = () => { const b = $('brushBox'), n = b.querySelector('[data-brush].on'); if (!n || b.hidden) return; const r = n.getBoundingClientRect(), q = b.getBoundingClientRect(); if (r.left < q.left || r.right > q.right - 40) b.scrollLeft += r.left - q.left - 60; if (r.top < q.top || r.bottom > q.bottom - 40) b.scrollTop += r.top - q.top - 60; edges(); };
 const fill = r => r.style.setProperty('--p', (r.value - r.min) / (r.max - r.min) * 100 + '%');
 // While a slider moves, show the brush exactly as big and as strong as it will be on her page.
 let sampleT, sampleF = 0;
@@ -330,14 +349,20 @@ const sample = () => {
 $('size').oninput = e => { prefs.sizes[key()] = toSize(+e.target.value); $('sizeOut').textContent = sizeOf(); fill(e.target); sample(); savePrefs(); };
 $('op').oninput = e => { prefs.ops[key()] = +e.target.value; $('opOut').textContent = opOf() + '%'; fill(e.target); sample(); savePrefs(); };
 for (const id of ['size', 'op']) $(id).onchange = () => { clearTimeout(sampleT); sampleT = setTimeout(() => $('sample').hidden = true, 350); };
-let brushesDrawn = false;
-const drawBrushes = () => { if (brushesDrawn) return; brushesDrawn = true;
-  for (const [g, list] of BRUSHES) { const d = document.createElement('div'), h = document.createElement('h3'), l = document.createElement('div'); h.textContent = g; l.className = 'bl';
-    for (const b of list) { const n = document.createElement('button'), c = mk(240, 68), t = document.createElement('span'); n.dataset.brush = b.id; t.textContent = b.name; n.append(c, t); Engine.preview(c, b, '#8d1c48'); n.onclick = () => { prefs.brush = b.id; savePrefs(); panel(); }; l.append(n); }
-    d.append(h, l); $('brushBox').append(d); } };
+let brushesDrawn = false; const pics = {}, STAR = '<svg class="i" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.85-4.2 4.1 1 5.8L12 16.9l-5.2 2.750 1-5.8-4.2-4.1 5.8-.85z"/></svg>';
+const brushCard = b => {
+  const d = document.createElement('div'), n = document.createElement('button'), c = mk(240, 68), t = document.createElement('span'), f = document.createElement('button'), fav = prefs.favs.includes(b.id); if (!pics[b.id]) { pics[b.id] = mk(240, 68); Engine.preview(pics[b.id], b, '#8d1c48'); }
+  c.getContext('2d').drawImage(pics[b.id], 0, 0); d.className = 'bc'; n.dataset.brush = b.id; t.textContent = b.name; n.append(c, t); n.onclick = () => { prefs.brush = b.id; savePrefs(); panel(); };
+  f.className = fav ? 'star fav' : 'star'; f.innerHTML = STAR; f.ariaLabel = (fav ? 'Remove from favourites: ' : 'Add to favourites: ') + b.name;
+  f.onclick = () => { const box = $('brushBox'), x = d.getBoundingClientRect(); prefs.favs = fav ? prefs.favs.filter(q => q !== b.id) : [...prefs.favs, b.id]; savePrefs(); const mine = !!d.closest('[data-favs]'); listBrushes(); panel(); const same = [...box.querySelectorAll(`[data-brush="${b.id}"]`)].at(mine && !fav ? 0 : -1).parentElement.getBoundingClientRect(); box.scrollLeft += same.left - x.left; box.scrollTop += same.top - x.top; edges(); toast(fav ? 'Removed from favourites' : b.name + ' added to favourites'); };
+  d.append(n, f); return d;
+};
+const listBrushes = () => $('brushBox').replaceChildren(...[['Favourites', prefs.favs.map(id => BRUSHES.flatMap(g => g[1]).find(b => b.id === id)).filter(Boolean)], ...BRUSHES].filter(g => g[1].length).map(([g, list]) => { const d = document.createElement('div'), h = document.createElement('h3'), l = document.createElement('div'); if (g === 'Favourites') d.dataset.favs = 1; h.textContent = g; l.className = 'bl'; l.append(...list.map(brushCard)); d.append(h, l); return d; }));
+const drawBrushes = () => { if (brushesDrawn) return; brushesDrawn = true; listBrushes(); };
 
 /* ---------- top bar ---------- */
-const menu = () => { $('mFinger').lastElementChild.textContent = prefs.finger === false ? 'Off' : 'On'; $('mHand').lastElementChild.textContent = prefs.left ? 'left' : 'right'; $('studio').classList.toggle('left', prefs.left); };
+const closing = () => !!art && !drawer(art.src) && art.gaps !== false;
+const menu = () => { $('mDone').textContent = art?.finished ? 'Mark as in progress' : 'Mark as finished'; $('mGaps').hidden = !art || !!drawer(art.src); $('mGaps').lastElementChild.textContent = closing() ? 'On' : 'Off'; $('mFinger').lastElementChild.textContent = prefs.finger === false ? 'Off' : 'On'; $('mHand').lastElementChild.textContent = prefs.left ? 'left' : 'right'; $('studio').classList.toggle('left', prefs.left); };
 $('undo').onclick = doUndo; $('redo').onclick = doRedo; $('fit').onclick = fitSoftly;
 $('lock').onclick = () => { prefs.lock = !prefs.lock; savePrefs(); panel(); toast(prefs.lock ? 'Colour stays in the shape you start in' : 'Colour goes anywhere'); };
 const fullScreen = f => { closePicker(); $('menu').hidden = true; $('studio').classList.toggle('full', f); $('unfull').hidden = !f; };
@@ -345,20 +370,33 @@ $('full').onclick = () => fullScreen(true); $('unfull').onclick = () => fullScre
 // Tapping anywhere else closes the menu, and choosing a tool closes the colour chooser.
 $('studio').addEventListener('pointerdown', e => { const t = e.target; if (!t.closest('#menu,#more')) $('menu').hidden = true; if (t.closest('#tools,.bl,#bar')) closePicker(); }, true);
 document.addEventListener('touchstart', () => {}, { passive: true }); // Safari only shows pressed buttons when something listens
-$('more').onclick = () => { closePicker(); $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
+$('title').onclick = () => { if (!art || opening) return; const a = art; shelves.askName('Rename drawing', a.title, title => { a.title = title; $('title').textContent = title; if (a.updated) { dirty = true; save(); } }); };
+$('mDone').onclick = () => {
+  $('menu').hidden = true; if (!art || opening) return; if (!art.updated && !dirty) return toast('Colour something first'); const a = art; a.finished = !a.finished; dirty = true; save(); menu(); if (!a.finished) return toast('Back in progress');
+  const p = flat(600, 800), u = p.toDataURL('image/jpeg', .9); free(p); shelves.celebrate(a.title, u, () => $('share').click());
+};
+$('mGaps').onclick = async () => { if (!art || opening) return; const a = art; a.gaps = !closing(); lab = null; menu(); const n = a.from || a.id; await findRegions(n, a.gaps ? GAP : 0); if (art !== a) return; toast(a.gaps ? 'Small gaps in the lines are closed' : 'Gaps are left open'); if (a.updated) { dirty = true; save(); } const p = a.from && await MyPages.get(a.from); if (p) await MyPages.put({ ...p, gaps: a.gaps }); };
+$('more').onclick = () => { closePicker(); menu(); $('menu').hidden = !$('menu').hidden; $('mClear').textContent = 'Clear all colour'; $('mClear').dataset.sure = ''; };
 $('mFinger').onclick = () => { prefs.finger = prefs.finger === false; savePrefs(); menu(); }; $('mHand').onclick = () => { prefs.left = !prefs.left; savePrefs(); menu(); settle(); };
 $('mClear').onclick = e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to clear'; return; } const all = new Set(); addTiles(all, 0, 0, PW, PH); remember([...all].map(grab)); wipe(X.paint); changed(all); $('menu').hidden = true; toast('Cleared. Undo brings it back.'); };
 
 const blob = (c, type = 'image/png', q) => new Promise(ok => c.toBlob(ok, type, q));
 const flat = (w, h) => { const c = mk(w, h), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(paint, 0, 0, w, h); g.drawImage(lines, 0, 0, w, h); return c; };
 const free = c => { c.width = c.height = 0; }; // Safari holds on to a canvas's memory until it is told otherwise
-const give = async (b, name) => {
+const give = async (b, name) => { // true once it has been handed over
   try {
-    const f = new File([b], name, { type: b.type }); if (navigator.maxTouchPoints > 0 && navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f] }); return; }
-    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  } catch (e) { if (e?.name !== 'AbortError') toast('That could not be saved here. Please try again.'); }
+    const f = new File([b], name, { type: b.type }); if (navigator.maxTouchPoints > 0 && navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f] }); return true; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true;
+  } catch (e) {
+    if (e?.name === 'NotAllowedError') toast('Your file is ready', 12000, { label: 'Share', go: () => give(b, name) }); // Safari only shares soon after a tap
+    else if (e?.name !== 'AbortError') toast('That could not be saved here. Please try again.'); return false;
+  }
 };
-$('share').onclick = async () => give(await blob(flat(PW, PH)) || await blob(flat(W, H)), art.title.replace(/[^\w ]+/g, '').trim() + '.png');
+const fileName = t => (t.replace(/[^\p{L}\p{N} ]+/gu, '').trim() || 'Scribble') + '.png';
+const picture = async () => { const c = flat(PW, PH), b = await blob(c); free(c); return b || blob(flat(W, H)); };
+$('share').onclick = async () => { if (!art || opening) return; const t = art.title; toast('Preparing your picture', 9000); const b = await picture(); $('toast').hidden = true; await give(b, fileName(t)); };
+// Sharing from the Library puts the picture together without opening it.
+const shareArt = async id => { if (opening) return; opening = true; toast('Preparing your picture', 15000); let b = null, a = null; try { await saving; a = await Art.get(id); setup(); [X.paint, X.lines, X.raw, X.live].forEach(wipe); await pour(a); b = await picture(); } catch { toast('That picture could not be made.'); } early = null; opening = false; if (b) { $('toast').hidden = true; await give(b, fileName(a.title)); } };
 
 /* ---------- saving ----------
    Colour is saved as twelve pieces, and only the pieces that changed are written, so a save stays quick at any size. */
@@ -393,71 +431,79 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 /* ---------- opening a drawing ---------- */
 // The screen appears at once with the picture flying in, and the real page is made ready behind it.
 let opening = false;
+// Undo survives leaving a drawing, for the last few and while the app stays open.
+const stash = new Map(), weigh = l => l.reduce((n, p) => n + p.reduce((m, t) => m + (t.im ? t.im.data.length : 40), 0), 0);
+const putAway = () => { if (!art || !undo.length && !redo.length) return; while (undo.length && weigh(undo) > 60e6) undo.shift(); if (weigh(redo) > 60e6) redo = []; stash.set(art.id, { Q, undo, redo }); while (stash.size > 1 && [...stash.values()].reduce((n, s) => n + weigh(s.undo) + weigh(s.redo), 0) > 120e6 || stash.size > 3) stash.delete(stash.keys().next().value); undo = []; redo = []; };
 const open = async (a, prep, name, from) => {
   if (opening) return; opening = true; desk.ariaBusy = 'true'; const box = from?.getBoundingClientRect(), src = from?.src; let ghost = null;
   try {
-    clearTimeout(saveT); lab = null; art = null; undo = []; redo = []; dirty = false; early = null; stale.clear(); setup(); [X.paint, X.live, X.lines, X.raw].forEach(wipe);
+    clearTimeout(saveT); lab = null; art = null; undo = []; redo = []; dirty = false; early = null; stale.clear(); setup(); [X.paint, X.live, X.lines, X.raw].forEach(wipe); const held = stash.get(a.id);
     fullScreen(false); $('studio').hidden = false; $('title').textContent = a.title; tool = tool === 'move' || tool === 'pick' ? 'brush' : tool; colours(); panel(); menu(); buttons(); fit(); $('toast').hidden = true;
     if (src && box.width) { const d = desk.getBoundingClientRect(); ghost = fly(src, box, { x: d.left + v.x, y: d.top + v.y, w: W * v.s, h: H * v.s }); }
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); // let the movement start before the heavy part
     await prep(); plant(); if (!ghost) lines.animate([{ opacity: 0 }, { opacity: 1 }], 200);
-    drawBrushes(); panel(); const r = findRegions(name); await ghost?.done; await new Promise(q => requestAnimationFrame(q)); ghost?.remove(); ghost = null; shelves.show(null);
-    recall(a.id, await r); art = a; watch(true);
+    drawBrushes(); panel(); reveal(); const r = findRegions(name, !drawer(a.src) && a.gaps !== false ? GAP : 0); await ghost?.done; await new Promise(q => requestAnimationFrame(q)); ghost?.remove(); ghost = null; shelves.show(null);
+    const got = await r; recall(a.id + (!drawer(a.src) && a.gaps !== false ? ' closed' : ''), got); art = a; if (held?.Q === Q) { undo = held.undo; redo = held.redo; } stash.delete(a.id); buttons(); menu(); watch(true);
   } catch { ghost?.remove(); $('studio').hidden = true; shelves.back(); toast('That could not be opened.'); }
   opening = false; desk.ariaBusy = 'false';
 };
 // Pages that were drawn in code remember how, so they are always drawn at full sharpness. Do not change an old page's drawing: people have coloured it.
-const drawer = src => !src ? null : src.page === 'blank' ? () => {} : src.make ? Object.hasOwn(Pages.makers, src.make) && (() => Pages.makers[src.make](src.seed)) : Pages.list.find(p => p.id === src.page)?.draw;
+const drawer = src => !src ? null : src.page === 'blank' ? () => {} : src.make ? Object.hasOwn(Pages.makers, src.make) && (() => Pages.makers[src.make](src.seed)) : [...Pages.list, ...Pages.old].find(p => p.id === src.page)?.draw;
 const drawLines = async (a, name) => { const d = drawer(a.src); if (d) { if (!known.has(name)) { Pages.render(mask, d); const im = X.mask.getImageData(0, 0, W, H), u = new Uint32Array(im.data.buffer); for (let i = 0; i < u.length; i++) u[i] = (255 - (u[i] & 255)) << 24; wipe(X.mask); early = ask(im); } Pages.render(raw, d); toLines(raw); wipe(X.raw); } else X.lines.drawImage(await image(a.line), 0, 0, PW, PH); };
-const fresh = (title, src, from) => { const a = { id: uid(), title, src }; const name = from && 'built-in ' + title; return open(a, () => drawLines(a, name), name, from); };
+const fresh = async (title, src, from) => { const a = { id: uid(), title: src.make ? await shelves.nameFor(title, 'count') : await shelves.nameFor(title), src }, name = from && 'built-in ' + src.page; return open(a, () => drawLines(a, name), name, from); };
 // Drawings from before 1.7 did not note their page. If the name fits and the lines match, use the sharp version.
 const recognise = async a => {
-  const p = !a.src && Pages.list.find(p => p.name === a.title); if (!p) return; const small = f => { const c = mk(225, 300), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 225, 300); f(c, g); return g.getImageData(0, 0, 225, 300).data; };
-  const im = await image(a.line), big = mk(900, 1200); Pages.render(big, p.draw); const x = small((c, g) => { g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, 225, 300); }), y = small((c, g) => { g.imageSmoothingQuality = 'high'; g.drawImage(big, 0, 0, 225, 300); }); let d = 0; for (let i = 0; i < x.length; i += 4) d += Math.abs(x[i] - y[i]); if (d / (x.length / 4) < 8) a.src = { page: p.id };
+  const ps = a.src ? [] : [...Pages.old, ...Pages.list].filter(p => p.name === a.title); if (!ps.length) return; const small = f => { const c = mk(225, 300), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 225, 300); f(c, g); return g.getImageData(0, 0, 225, 300).data; };
+  const im = await image(a.line), big = mk(900, 1200); for (const p of ps) { Pages.render(big, p.draw); const x = small((c, g) => { g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, 225, 300); }), y = small((c, g) => { g.imageSmoothingQuality = 'high'; g.drawImage(big, 0, 0, 225, 300); }); let d = 0; for (let i = 0; i < x.length; i += 4) d += Math.abs(x[i] - y[i]); if (d / (x.length / 4) < 8) { a.src = { page: p.id }; return; } }
 };
 const image = async b => { const i = new Image(), u = URL.createObjectURL(b); try { i.src = u; await i.decode(); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
+const pour = async a => { // lines and colour onto the canvases
+  await recognise(a).catch(() => {}); await drawLines(a, a.id);
+  if (a.tiles) await Promise.all(a.tiles.map(async (b, i) => { if (b) X.paint.drawImage(await image(b), Math.round(i % ACROSS * PW / ACROSS), Math.round((i / ACROSS | 0) * PH / DOWN), Math.round(PW / ACROSS), Math.round(PH / DOWN)); }));
+  else { X.paint.imageSmoothingQuality = 'high'; X.paint.drawImage(await image(a.paint), 0, 0, PW, PH); }
+};
 const resume = async (id, from) => {
   await saving; const a = await Art.get(id); if (!a) return;
-  await open(a, async () => {
-    await recognise(a).catch(() => {}); await drawLines(a, a.id);
-    if (a.tiles) await Promise.all(a.tiles.map(async (b, i) => { if (b) X.paint.drawImage(await image(b), Math.round(i % ACROSS * PW / ACROSS), Math.round((i / ACROSS | 0) * PH / DOWN), Math.round(PW / ACROSS), Math.round(PH / DOWN)); }));
-    else { X.paint.imageSmoothingQuality = 'high'; X.paint.drawImage(await image(a.paint), 0, 0, PW, PH); for (let i = 0; i < ACROSS * DOWN; i++) stale.add(i); } // an older drawing: its first save moves it to the new form
-  }, a.id, from);
+  await open(a, async () => { await pour(a); if (!a.tiles) for (let i = 0; i < ACROSS * DOWN; i++) stale.add(i); }, a.id, from); // an older drawing: its first save moves it to the new form
 };
-$('back').onclick = () => { if (opening) return; finish(false); land(); const s = save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); art = null; watch(false); shelves.back(); s.then(() => { if ($('studio').hidden) shelves.refresh(); }); };
-const startPage = async (id, from) => { const p = await MyPages.get(id); if (!p) return; const a = { id: uid(), title: p.title, src: p.src, line: p.line }; await open(a, () => drawLines(a, p.id), p.id, from); };
+$('back').onclick = () => { if (opening) return; finish(false); land(); const s = save(); clearTimeout(saveT); $('studio').hidden = true; $('menu').hidden = true; closePicker(); putAway(); art = null; watch(false); shelves.back(); s.then(() => { if ($('studio').hidden) { shelves.refresh(); nudge(); } }); };
+const startPage = async (id, from) => { const p = await MyPages.get(id); if (!p) return; const a = { id: uid(), title: await shelves.nameFor(p.title), src: p.src, line: p.line, from: p.id }; if (p.gaps === false) a.gaps = false; await open(a, () => drawLines(a, p.id), p.id, from); };
+// Names a camera or a download gave a file mean nothing to her, so those pictures get a plain numbered name instead.
+const tidyName = n => { n = n.replace(/\.\w+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim(); if (/^(img|image|photo|picture|pic|dsc[nf]?|pxl|screenshot|screen shot|scan|unnamed|download|file|fullsizerender|whatsapp image)\b[\d\s().:at,]*$/i.test(n) || !/\p{L}{3}/u.test(n) || /^[0-9a-f ]{16,}$/i.test(n)) return ''; if (n.length > 32) n = n.slice(0, 33).replace(/\s+\S*$/, '').slice(0, 32); return n[0].toUpperCase() + n.slice(1); };
 const importFile = async f => {
   const im = await image(f); setup(); [X.lines, X.paint, X.raw].forEach(wipe);
   const W = PW, H = PH, g = X.raw,  turn = im.width > im.height, iw = turn ? im.height : im.width, ih = turn ? im.width : im.height, k = Math.min(W / iw, H / ih); g.save(); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2); if (turn) g.rotate(Math.PI / 2); g.imageSmoothingQuality = 'high'; g.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); g.restore(); toLines(raw, true); wipe(X.raw);
-  return { title: (f.name.replace(/\.\w+$/, '') || 'My page').slice(0, 40), line: await blob(lines), thumb: flat(420, 560).toDataURL('image/jpeg', .85) };
+  return { title: tidyName(f.name), line: await blob(lines), thumb: flat(420, 560).toDataURL('image/jpeg', .85) };
 };
 $('blank').onclick = () => fresh('Blank paper', { page: 'blank' });
-document.querySelectorAll('[data-make]').forEach(b => b.onclick = () => { const k = b.dataset.make, s = Math.random() * 1e9 | 0; fresh('My ' + k, { make: k, seed: s }); });
+document.querySelectorAll('[data-make]').forEach(b => b.onclick = () => { const k = b.dataset.make, s = Math.random() * 1e9 | 0; fresh(k[0].toUpperCase() + k.slice(1), { make: k, seed: s }); });
 
 /* ---------- home ---------- */
-const shelves = initLibrary({ toast, startPage, startBuiltIn: fresh, resume, importFiles: importFile, prefs, savePrefs });
+const shelves = initLibrary({ share: shareArt, toast, startPage, startBuiltIn: fresh, resume, importFiles: importFile, prefs, savePrefs });
 const toURL = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); });
 const fromURL = u => { const [h, d] = u.split(','), s = atob(d), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new Blob([a], { type: /:(.*?);/.exec(h)[1] }); };
 let backupReady = null;
-$('backup').onclick = async () => {
+const backUp = async b => {
   // Building the file can outlast the tap that Safari needs for its share sheet, so sharing is a second tap.
-  if (backupReady) { const b = backupReady; backupReady = null; $('backup').textContent = 'Save a backup'; return give(b, 'scribble-backup.json'); }
-  const all = await Art.all(), pages = await MyPages.all(), folders = await Folders.all(); if (!all.length && !pages.length) return toast('Nothing to back up yet');
-  $('backup').textContent = 'Preparing';
+  const say = t => { b.textContent = t; }, idle = b.id === 'backup' ? 'Save a backup' : 'Back up now';
+  if (backupReady) { const { file, at } = backupReady; if (await give(file, 'scribble-backup.json')) { backupReady = null; prefs.backedUp = at; savePrefs(); say(idle); nudge(); toast('Backup saved'); } return; }
+  const all = (await Art.all()).filter(a => !a.deleted), pages = await MyPages.all(), folders = await Folders.all(), at = Date.now(); if (!all.length && !pages.length) return toast('Nothing to back up yet');
+  say('Preparing'); b.disabled = true;
   // One row per line, so a large backup can be written and read back a piece at a time.
   const rows = []; const row = (k, d) => rows.push((rows.length ? ',\n' : '') + JSON.stringify({ k, d }));
   for (const f of folders) row('folder', f); for (const p of pages) row('page', p.line ? { ...p, line: await toURL(p.line) } : p);
   for (const { paint: p, tiles: t, line: l, ...a } of all) row('art', { ...a, line: await toURL(l), ...(t ? { tiles: await Promise.all(t.map(b => b && toURL(b))) } : { paint: await toURL(p) }) });
-  backupReady = new Blob(['{"app":"scribble","v":3,"rows":[\n', ...rows, '\n]}'], { type: 'application/json' }); $('backup').textContent = 'Ready: tap to save it';
+  backupReady = { at, file: new Blob(['{"app":"scribble","v":3,"rows":[\n', ...rows, '\n]}'], { type: 'application/json' }) }; b.disabled = false; say('Ready: tap to save it');
 };
+$('backup').onclick = e => backUp(e.currentTarget);
 const bring = {
   art: async a => {
-    if (!/^data:image\/jpeg/.test(a.thumb)) throw 0; const old = await Art.get(a.id); if (old && old.updated >= a.updated) return;
+    if (!/^data:image\/jpeg/.test(a.thumb)) throw 0; const old = await Art.get(a.id); if (old && !old.deleted && old.updated >= a.updated) return;
     const s = a.src, src = s && (s.make ? { make: String(s.make), seed: +s.seed } : { page: String(s.page) }), b = { id: String(a.id), title: String(a.title), updated: +a.updated, finished: !!a.finished, thumb: a.thumb, line: fromURL(a.line) };
-    if (src) b.src = src; if (a.tiles) b.tiles = a.tiles.map(t => t && fromURL(t)); else b.paint = fromURL(a.paint); await Art.put(b);
+    if (src) b.src = src; if (a.from) b.from = String(a.from); if (a.gaps === false) b.gaps = false; if (a.tiles) b.tiles = a.tiles.map(t => t && fromURL(t)); else b.paint = fromURL(a.paint); await Art.put(b);
   },
   folder: async f => { if (!await Folders.get(f.id)) await Folders.put({ id: String(f.id), name: String(f.name), added: +f.added }); },
-  page: async p => { if (p.line && !/^data:image\/jpeg/.test(p.thumb)) throw 0; if (await MyPages.get(p.id)) return; const s = p.src, q = { id: String(p.id), folder: p.folder ? String(p.folder) : null }; if (s) q.src = s.make ? { make: String(s.make), seed: +s.seed } : { page: String(s.page) }; await MyPages.put(p.line ? { ...q, title: String(p.title), added: +p.added, line: fromURL(p.line), thumb: p.thumb } : q); }
+  page: async p => { if (p.line && !/^data:image\/jpeg/.test(p.thumb)) throw 0; if (await MyPages.get(p.id)) return; const s = p.src, q = { id: String(p.id), folder: p.folder ? String(p.folder) : null }; if (p.gaps === false) q.gaps = false; if (s) q.src = s.make ? { make: String(s.make), seed: +s.seed } : { page: String(s.page) }; await MyPages.put(p.line ? { ...q, title: String(p.title), added: +p.added, line: fromURL(p.line), thumb: p.thumb } : q); }
 };
 const eachLine = async (f, go) => { const r = f.stream().pipeThrough(new TextDecoderStream()).getReader(); let bits = []; for (;;) { const { done, value } = await r.read(); if (done) break; const l = value.split('\n'); bits.push(l[0]); for (let i = 1; i < l.length; i++) { await go(bits.join('')); bits = [l[i]]; } } await go(bits.join('')); };
 $('restoreFile').onchange = async e => {
@@ -481,14 +527,25 @@ shelves.start().then(() => { ['paper', 'fine', 'wax', 'weave', 'cloud'].forEach(
 /* ---------- the app itself: updates and sharing ---------- */
 startPwa(() => $('studio').hidden && !busy && !dirty); // never swap versions while a drawing is open
 $('version').textContent = VERSION; $('install').hidden = !inIosBrowser();
-let found = false;
+let found = null, looked = 0;
+const updateNow = async () => { toast('Downloading the update', 60000); try { await installUpdate(); } catch (e) { toast(e.message, 5000); } };
 $('update').onclick = async () => {
   const b = $('update'), s = $('updateNote'); b.disabled = true;
-  try {
-    if (found) { s.textContent = 'Downloading the update'; await installUpdate(); }
-    else { const v = await findUpdate(); found = !!v; s.textContent = v ? `Version ${v} is ready. Your drawings stay.` : 'You have the latest version.'; b.textContent = v ? 'Update now' : 'Check for updates'; }
-  } catch (e) { s.textContent = e.message; }
+  try { if (found) await updateNow(); else { found = await findUpdate(); s.textContent = found ? `Version ${found} is ready. Your drawings stay.` : 'You have the latest version.'; b.textContent = found ? 'Update now' : 'Check for updates'; nudge(); } } catch (e) { s.textContent = e.message; }
   b.disabled = false;
 };
+// One quiet note at the top of Home: a new version first, otherwise a backup that is overdue.
+const DAY = 864e5; let noteKind = '';
+const nudge = async () => {
+  if (!$('studio').hidden || document.hidden) return;
+  if (!found && navigator.onLine && Date.now() - looked > DAY / 48) { looked = Date.now(); found = await findUpdate().catch(() => null); if (found) { $('updateNote').textContent = `Version ${found} is ready. Your drawings stay.`; $('update').textContent = 'Update now'; } }
+  const now = Date.now(), last = prefs.backedUp || 0, art = (await Art.all()).filter(a => !a.deleted), pages = (await MyPages.all()).filter(p => p.line), due = [...art.map(a => a.updated), ...pages.map(p => p.added)].filter(t => t > last), late = due.length && now - (last || Math.min(...due)) > (last ? 7 : 2) * DAY;
+  noteKind = found && (prefs.skipUpdate || 0) < now ? 'update' : late && (prefs.skipBackup || 0) < now ? 'backup' : ''; $('nudge').hidden = !noteKind; if (!noteKind) return;
+  if (noteKind === 'update') { $('nudgeTitle').textContent = 'A new version is ready'; $('nudgeText').textContent = `Scribble ${found}. Your drawings stay.`; $('nudgeGo').textContent = 'Update now'; }
+  else { $('nudgeTitle').textContent = 'Time for a backup'; $('nudgeText').textContent = last ? `${due.length} ${due.length === 1 ? 'thing has' : 'things have'} changed since your last one.` : 'Your drawings and pictures are only on this device.'; if (!backupReady) $('nudgeGo').textContent = 'Back up now'; }
+};
+$('nudgeGo').onclick = e => noteKind === 'update' ? updateNow() : backUp(e.currentTarget);
+$('nudgeLater').onclick = () => { prefs[noteKind === 'update' ? 'skipUpdate' : 'skipBackup'] = Date.now() + (noteKind === 'update' ? 1 : 3) * DAY; savePrefs(); $('nudge').hidden = true; };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) nudge().catch(() => {}); }); setTimeout(() => nudge().catch(() => {}), 1500);
 $('shareApp').onclick = async () => { const r = await shareApp('Scribble', 'An ad-free colouring book for iPad.'); if (r === 'copied') toast('Link copied'); if (r === 'failed') toast(appUrl(), 9000); };
 if (import.meta.env.DEV || import.meta.env.MODE === 'test') window.__tin = { boxes: () => boxes, v, recover: () => recover() };

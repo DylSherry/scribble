@@ -37,7 +37,10 @@ export const BRUSHES = [
     { id: 'starry', name: 'Star trail', tip: 'star', size: 90, ps: .2, pa: 0, sp: .42, flow: 1, op: 100, rot: 'any', scat: .34, bit: .34, tint: 'light' },
     { id: 'bubble', name: 'Bubbles', tip: 'bubble', size: 110, ps: .2, pa: 0, sp: .3, flow: .9, op: 90, scat: .4, bit: .34, tint: 'light' }]]
 ];
-export const ERASER = { id: 'erase', name: 'Eraser', tip: 'hard', size: 60, ps: .4, pa: 0, sp: .07, flow: 1, op: 100 };
+export const ERASERS = [
+  { id: 'erase', name: 'Hard eraser', tip: 'hard', size: 60, ps: .4, pa: 0, sp: .07, flow: 1, op: 100 },
+  { id: 'erase-soft', name: 'Soft eraser', tip: 'soft', size: 110, ps: .2, pa: .8, sp: .07, flow: .16, op: 100 }
+];
 
 export const Engine = (() => {
   const mk = (w, h = w) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };

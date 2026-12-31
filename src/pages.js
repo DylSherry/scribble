@@ -182,14 +182,17 @@ export const Pages = (() => {
     shape(ell(900, 1330, 48)); line('M856 1322H944M900 1340V1376', 6); shape(ell(900, 1342, 9), 5);
   };
 
-  const koi = () => {
+  const koi = first => { // first: the original, blunter fish. Drawings already coloured on it must keep it.
     R = rng(12);
     for (const [x, y] of [[420, 420], [1400, 1250], [500, 1950], [1500, 2150]]) [330, 260, 190].forEach(r => shape(ell(x, y, r, r * .8), 5));
     const pad = (x, y, r, a) => at(x, y, a, 1, () => { shape(`M0 0L${-r * .28} ${-r * .96}A${r} ${r} 0 1 0 ${r * .28} ${-r * .96}Z`); for (let i = 1; i < 11; i++) { const q = .28 + i * (TAU - .56) / 11; line(`M0 0L${Math.sin(q) * r * .84} ${-Math.cos(q) * r * .84}`); } });
     const fish = (x, y, rot, s, flip, kind) => at(x, y, rot, [s, s * flip], () => {
       const N = 40, mid = t => [t * 900 - 450, Math.sin(t * Math.PI * 1.15) * -130], wid = t => t < .3 ? 138 * Math.pow(1 - (1 - t / .3) ** 2, .5) : 34 + 104 * Math.pow(Math.cos((t - .3) / .7 * Math.PI / 2), 1.1);
       let a = '', b = '';
-      for (let i = 0; i <= N; i++) { const t = i / N, [px, py] = mid(t), w = wid(t); a += (i ? 'L' : 'M') + px + ' ' + (py - w); b = 'L' + px + ' ' + (py + w) + b; }
+      if (!first) for (let i = 0; i <= 160; i++) { // measured straight across the fish, with extra points around the nose, so the head is round
+        const t = (i / 160) ** 2, [px, py] = mid(t), [qx, qy] = mid(t + .001), l = Math.hypot(qx - px, qy - py), nx = -(qy - py) / l, ny = (qx - px) / l, w = t < .3 ? 132 * Math.sqrt(1 - (1 - t / .3) ** 2) : 34 + 98 * Math.pow(Math.cos((t - .3) / .7 * Math.PI / 2), 1.1);
+        a += (i ? 'L' : 'M') + (px - nx * w) + ' ' + (py - ny * w); b = 'L' + (px + nx * w) + ' ' + (py + ny * w) + b;
+      } else for (let i = 0; i <= N; i++) { const t = i / N, [px, py] = mid(t), w = wid(t); a += (i ? 'L' : 'M') + px + ' ' + (py - w); b = 'L' + px + ' ' + (py + w) + b; }
       const body = a + b + 'Z', [tx, ty] = mid(1);
       const fin = (d, lines) => { shape(d); line(lines, 4); };
       fin(`M${tx - 20} ${ty}C${tx + 90} ${ty - 40} ${tx + 190} ${ty - 200} ${tx + 330} ${ty - 190}C${tx + 260} ${ty - 90} ${tx + 230} ${ty - 30} ${tx + 210} ${ty + 20}C${tx + 260} ${ty + 90} ${tx + 290} ${ty + 170} ${tx + 260} ${ty + 260}C${tx + 130} ${ty + 210} ${tx + 60} ${ty + 90} ${tx - 20} ${ty}Z`, `M${tx + 20} ${ty}Q${tx + 160} ${ty - 60} ${tx + 260} ${ty - 160}M${tx + 20} ${ty + 6}Q${tx + 110} ${ty - 10} ${tx + 190} ${ty - 40}M${tx + 20} ${ty + 12}Q${tx + 110} ${ty + 40} ${tx + 180} ${ty + 80}M${tx + 20} ${ty + 16}Q${tx + 130} ${ty + 110} ${tx + 226} ${ty + 210}`);
@@ -197,8 +200,8 @@ export const Pages = (() => {
       fin('M-190 -160C-170 -290 -60 -370 60 -370C60 -280 0 -180 -60 -150Z', 'M-150 -190Q-90 -290 10 -340M-105 -180Q-50 -250 20 -290');
       inside(body, () => { pat(kind, -460, -330, 1000, 520, 92); shape('M-520 -320H-260C-200 -160 -210 0 -270 140H-520Z'); });
       fin('M-150 -130C-60 -240 130 -260 230 -210C180 -150 60 -110 -40 -105Z', 'M-90 -125Q10 -200 130 -212M-30 -118Q60 -165 160 -178');
-      shape(ell(-340, -118, 24)); ink(ell(-340, -118, 11)); shape(ell(-345, 28, 24)); ink(ell(-345, 28, 11));
-      line('M-440 -70q-70 -20 -90 -70M-440 -20q-70 30 -100 80', 6);
+      if (first) { shape(ell(-340, -118, 24)); ink(ell(-340, -118, 11)); shape(ell(-345, 28, 24)); ink(ell(-345, 28, 11)); line('M-440 -70q-70 -20 -90 -70M-440 -20q-70 30 -100 80', 6); }
+      else { shape(ell(-328, -120, 24)); ink(ell(-330, -120, 11)); shape(ell(-352, 6, 24)); ink(ell(-354, 6, 11)); line('M-428 -66q-56 -16 -84 -70M-436 22q-50 26 -74 76', 6); line('M-424 -12q16 10 14 28', 5); }
     });
     pad(1480, 330, 270, .8); pad(1130, 170, 170, 2.4); pad(220, 1080, 240, -1.2); pad(1640, 1720, 220, 2); pad(260, 2230, 250, .3); pad(900, 2290, 170, 5);
     fish(760, 720, .5, 1.12, 1, 'scale'); fish(1000, 1640, Math.PI + .35, 1.12, 1, 'scale');
@@ -301,11 +304,12 @@ export const Pages = (() => {
   };
 
   const list = [
-    { id: 'cat', name: 'Moon cat', draw: cat }, { id: 'butterfly', name: 'Butterfly', draw: butterfly }, { id: 'koi', name: 'Koi pond', draw: koi },
+    { id: 'cat', name: 'Moon cat', draw: cat }, { id: 'butterfly', name: 'Butterfly', draw: butterfly }, { id: 'koi2', name: 'Koi pond', draw: () => koi(false) },
     { id: 'mushrooms', name: 'Mushroom house', draw: mushrooms }, { id: 'whale', name: 'Night whale', draw: whale }, { id: 'succulents', name: 'Plant shelf', draw: succulents },
     { id: 'owl', name: 'Owl', draw: owl }, { id: 'balloons', name: 'Balloon day', draw: balloons },
     { id: 'mandala', name: 'Mandala', draw: () => mandala(7) }, { id: 'garden', name: 'Garden', draw: () => garden(3) }, { id: 'quilt', name: 'Quilt', draw: () => quilt(5) }
   ];
+  const old = [{ id: 'koi', name: 'Koi pond', draw: () => koi(true) }]; // no longer offered, but still needed to open drawings made on them
   const makers = { mandala, garden, quilt };
 
   // Paint a page onto any canvas, at that canvas's own size.
@@ -314,5 +318,5 @@ export const Pages = (() => {
     c.save(); c.setTransform(k, 0, 0, k, 0, 0); base.s = k; c.fillStyle = '#fff'; c.fillRect(0, 0, PAGE_W, PAGE_H);
     c.strokeStyle = '#000'; c.lineJoin = c.lineCap = 'round'; draw(); c.restore();
   };
-  return { list, makers, render };
+  return { list, old, makers, render };
 })();
